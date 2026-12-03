@@ -35,7 +35,7 @@ _GENDER_TO_TEMPLATE_FILENAME: dict[str, str] = {
 # data/offsets are taken against. It lives in data/, apart from SMFitting/output/, which the
 # notebooks rewrite. Scripts that fit on the neutral body keep using spheremesh_template_path.
 _GENDER_TO_STARTUP_TEMPLATE_FILENAME: dict[str, str] = {
-    MALE: "template_male_1.3_starpose.txt",
+    MALE: "template.txt",
 }
 
 # Loading an .npz and building the torch buffers takes about a second, so keep every

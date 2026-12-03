@@ -10,7 +10,7 @@ the format is picked from the file extension. Only each sphere's centre and radi
 are read.
 
 Default layout:
-    data/template_male_1.3_starpose.txt   the template (star pose, all betas 0), which
+    data/template.txt   the template (star pose, all betas 0), which
                                           the GUI also starts on
     SMFitting/output/beta0.txt, beta1.txt ...
                                           the sphere mesh fitted for SMPL beta N
@@ -56,7 +56,7 @@ _OFFSETS_DIR  = _REPO_ROOT / "data" / "offsets"
 _FIT_OUTPUT_DIR = _REPO_ROOT / "SMFitting" / "output"
 
 DEFAULT_INPUT_DIR  = _FIT_OUTPUT_DIR
-DEFAULT_TEMPLATE   = _REPO_ROOT / "data" / "template_male_1.3_starpose.txt"
+DEFAULT_TEMPLATE   = _REPO_ROOT / "data" / "template.txt"
 DEFAULT_OUTPUT_DIR = _OFFSETS_DIR
 
 # betaN.txt -> N, for --all

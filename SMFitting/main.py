@@ -58,7 +58,7 @@ def _():
     import sys
     import marimo as mo
     from marimo._runtime.context import get_context
-    get_context().marimo_config["runtime"]["output_max_bytes"] = 50_000_000
+    #get_context().marimo_config["runtime"]["output_max_bytes"] = 50_000_000
     from pathlib import Path
 
     import numpy as np

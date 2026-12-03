@@ -57,7 +57,7 @@ GUI modules:
 
 Data:
 - **Startup templates** (`startup_spheremesh_template_path`):
-  - male: `data/template_male_1.3_starpose.txt` (engine text, star pose, 63 spheres). It is
+  - male: `data/template.txt` (engine text, star pose, 63 spheres). It is
     the **control fit**: `SMFitting/mainbeta.py` seeded with
     `data/template_male_1.3_seed_starpose.txt`, run on the base mesh
     (`examples/SMPL_starpose_head.obj` as the beta mesh). It is also the base of the beta
@@ -81,7 +81,7 @@ Data:
       and saved from the GUI. It is identical to `data/template_male_1.1.txt`.
     - Seed: `data/template_male_1.3_seed_starpose.txt`, the `SMFitting/main.py` fit of the
       starting template, hernia loop included.
-    - Control: `data/template_male_1.3_starpose.txt`.
+    - Control: `data/template.txt`.
   - The **seed** of every mainbeta run is `1.3_seed`, for the control and for each
     `SMFitting/output/betaN.txt` alike. Offsets only cancel the procedure's drift when the
     template and the betaN fits come from the same seed.
@@ -266,7 +266,7 @@ Topology docs:
 - **Star-pose startup (2026-11):**
   - What it does: the body starts with its legs apart, as in `SMPL_starpose.obj` (every OBJ
     vertex within 0.001 mm). The male template is the SMFitting control fit,
-    `data/template_male_1.3_starpose.txt`, loaded where the file puts it. Theta Controls
+    `data/template.txt`, loaded where the file puts it. Theta Controls
     shares the pose tensor; its pose picker shows "(edited)".
   - Binding: `assign_parent_joint` is pose-aware (see `.claude/rules/gui-editing.md`), so
     templates loaded under a pose, and Reassign all parents under a pose, keep the spheres
