@@ -738,15 +738,24 @@ def _(dfBetaVertices, dfVertices, lil_matrix, mesh_vertices, np, spheremesh):
 
 
 @app.cell
-def _(A, M, b, diags, np, spheremesh, vstack):
+def _(A, M, b, beta_mesh_vertices, diags, mesh_vertices, np, spheremesh, vstack):
     #Regularization
     # 1, not 0.25: at 0.25 overlapping spheres trade places along directions the tangency
     # rows barely see (s55 slid 118 mm into s50; the beta1 offset then swapped s50 for s55).
     P, P_r = 1, 1
 
+    # Each centre is pulled towards the template moved along with the sphere's own vertices:
+    # their mean displacement from the base to the beta surface, weighted by the
+    # contributions. The tangency rows barely see a sphere sliding along a limb, so with a
+    # target fixed in space it slid off its vertices (s5 reached 52% of the forearm at
+    # beta0 = +3, from 26%). On the control run the surfaces are equal and the shift is 0.
+    _weights = A.tocsr()[:, 3::4]  # (N × M), the contributions
+    _totalWeights = np.maximum(np.asarray(_weights.sum(axis=0)).ravel(), 1e-12)
+    _centreShifts = (_weights.T @ (beta_mesh_vertices - mesh_vertices)) / _totalWeights[:, None]
+
     x0 = np.zeros(4 * M)
     for j, s in enumerate(spheremesh.spheres):
-        x0[4*j : 4*j+3] = np.asarray(s.center, dtype=float)
+        x0[4*j : 4*j+3] = np.asarray(s.center, dtype=float) + _centreShifts[j]
         x0[4*j + 3]     = s.radius
 
     D = diags(np.tile([P, P, P, P_r], M))       # (4M × 4M), diagonale
