@@ -75,6 +75,12 @@ def _():
     from SphereMesh import SphereMesh
     from ObjMesh import DistanceHeatmapSurface, ObjSurface, heatmapBandColors, loadObjMesh
     from PlotlyView import HighlightedSphere, MergedSpheres, renderPrimitives
+    from HeadJointPin import (
+        headJointBySurface,
+        headSphereRadius,
+        secondSphereFromTop,
+        solveWithPinnedSphere,
+    )
     from scipy.sparse import lil_matrix
     from scipy.sparse import vstack, diags
 
@@ -91,6 +97,8 @@ def _():
         SphereMesh,
         diags,
         go,
+        headJointBySurface,
+        headSphereRadius,
         heatmapBandColors,
         lil_matrix,
         loadObjMesh,
@@ -99,6 +107,8 @@ def _():
         pd,
         plt,
         renderPrimitives,
+        secondSphereFromTop,
+        solveWithPinnedSphere,
         vstack,
     )
 
@@ -699,9 +709,26 @@ def _(A, M, b, diags, np, spheremesh, vstack):
 
 
 @app.cell
-def _(A_reg, b_reg, np):
-    res=np.linalg.lstsq(A_reg.toarray(), b_reg, rcond=None)
-    return (res,)
+def _(
+    A_reg,
+    Path,
+    b_reg,
+    headJointBySurface,
+    headSphereRadius,
+    meshRotation,
+    np,
+    objPath,
+    secondSphereFromTop,
+    solveWithPinnedSphere,
+    spheremesh,
+):
+    # The second sphere from the top stays on SMPL's head joint with a fixed radius: neither
+    # is fitted, in this solve or in the hernia loop.
+    pinnedSphereIndex = secondSphereFromTop(spheremesh.spheres)
+    _headJoint = meshRotation @ np.array(headJointBySurface[Path(objPath).name])
+    pinnedSphereValues = [*_headJoint, headSphereRadius]
+    res = solveWithPinnedSphere(A_reg.toarray(), b_reg, pinnedSphereIndex, pinnedSphereValues)
+    return pinnedSphereIndex, pinnedSphereValues, res
 
 
 @app.cell(hide_code=True)
@@ -718,7 +745,7 @@ def _(M, res, spheremesh):
     fitted_SM_text+=f"{M} {len(spheremesh.prysmoids)} {len(spheremesh.capsuloids)} 0 \n"
 
     for _i in range(M):
-        fitted_SM_text+=f"{res[0][4*_i+0]} {res[0][4*_i+1]} {res[0][4*_i+2]} {res[0][4*_i+3]}\n"
+        fitted_SM_text+=f"{res[4*_i+0]} {res[4*_i+1]} {res[4*_i+2]} {res[4*_i+3]}\n"
 
     for _i in range(len(spheremesh.prysmoids)):
         fitted_SM_text+=f"{spheremesh.prysmoids[_i].sA.index} {spheremesh.prysmoids[_i].sB.index} {spheremesh.prysmoids[_i].sC.index}\n"
@@ -998,6 +1025,9 @@ def _(mo):
     \lambda\sum_{j} w_{ij}\left(\mathbf c_j\cdot\hat{\mathbf n}_i+r_j\right)=\lambda\,\mathbf p_i\cdot\hat{\mathbf n}_i
     $$
 
+    La sfera sul joint della testa non entra nel loop: centro (il joint) e raggio (`headSphereRadius`)
+    sono fissi, e i vertici in ernia dovuti soprattutto a lei non aggiungono righe.
+
     con $\lambda$ = `herniaWeight`. Si risolve di nuovo, si rimisura $d$ e si ripete finché non resta nessuna ernia, o per al massimo `maxHerniaIterations` volte. Le righe si **accumulano**: un vertice che resta in ernia riceve un'altra riga, e il suo peso cresce. Tenere solo le righe dell'ultima iterazione fa oscillare il ciclo, perché le ernie già sistemate perdono la loro riga e tornano.
     """)
     return
@@ -1014,6 +1044,9 @@ def _(
     mesh_normals,
     mesh_vertices,
     np,
+    pinnedSphereIndex,
+    pinnedSphereValues,
+    solveWithPinnedSphere,
     spheremesh,
     vstack,
 ):
@@ -1063,7 +1096,17 @@ def _(
         # The d of section 11 for every vertex at once: signedDistances() takes
         # the same minimum over the primitives that closestSphere() does.
         _distances = herniaSM.signedDistances(mesh_vertices)
-        _herniaVertexIndices = np.flatnonzero(_distances < herniaThreshold)
+        _herniaVertexIndices = []
+        _herniaContributions = []
+        _headSphereHernias = 0
+        for _vertexIndex in np.flatnonzero(_distances < herniaThreshold):
+            _, _contributions = herniaSM.closestSphere(mesh_vertices[_vertexIndex])
+            # A hernia that is mostly the head sphere's is accepted: the loop cannot move it.
+            if max(_contributions, key=lambda item: item[1])[0] == pinnedSphereIndex:
+                _headSphereHernias += 1
+            else:
+                _herniaVertexIndices.append(_vertexIndex)
+                _herniaContributions.append(_contributions)
         herniaHistory.append(
             {
                 "iteration": _iteration,
@@ -1071,6 +1114,7 @@ def _(
                     len(_rightHandSide) for _rightHandSide in _herniaRightHandSides
                 ),
                 "hernias": len(_herniaVertexIndices),
+                "left on head sphere": _headSphereHernias,
                 "min d [mm]": 1000 * _distances.min(),
             }
         )
@@ -1086,8 +1130,7 @@ def _(
                 _vertexPosition, _vertexNormal
             )
 
-            _, _contributions = herniaSM.closestSphere(_vertexPosition)
-            for _sphereIndex, _weight in _contributions:
+            for _sphereIndex, _weight in _herniaContributions[_rowIndex]:
                 _rowWeight = herniaWeight * _weight
                 _herniaRows[_rowIndex, 4 * _sphereIndex + 0] = _rowWeight * _vertexNormal[0]
                 _herniaRows[_rowIndex, 4 * _sphereIndex + 1] = _rowWeight * _vertexNormal[1]
@@ -1098,7 +1141,9 @@ def _(
 
         _herniaA = vstack([A_reg] + _herniaRowBlocks).tocsr()
         _herniaB = np.concatenate([b_reg] + _herniaRightHandSides)
-        _herniaSolution = np.linalg.lstsq(_herniaA.toarray(), _herniaB, rcond=None)[0]
+        _herniaSolution = solveWithPinnedSphere(
+            _herniaA.toarray(), _herniaB, pinnedSphereIndex, pinnedSphereValues
+        )
 
         _sphereBlocks = _herniaSolution.reshape(M, 4)
         herniaSM = SphereMesh.fromSpheresAndConnections(
@@ -1137,6 +1182,9 @@ def _(
         if _herniasLeft == 0
         else f"stopped with {_herniasLeft} vertices still at d < {herniaThreshold}"
     )
+    _headSphereHernias = herniaHistory[-1]["left on head sphere"]
+    if _headSphereHernias:
+        _outcome += f" ({_headSphereHernias} more on the head sphere, left as fitted)"
     mo.vstack(
         [
             mo.md(
