@@ -23,6 +23,7 @@ from src.sphere_manager import (
     SphereManager,
     describe_sphere_indices,
 )
+from src.triple_view import TripleView
 from smpl_pytorch.smpl import JOINT_INDEX_TO_LABEL
 from src.export_smpl_fbx import export_smpl_to_fbx
 from src.smpl_forward_compat import my_function_forward
@@ -30,6 +31,7 @@ from src.smpl_models import (
     GENDER_TO_DISPLAY_NAME,
     GENDERS,
     MALE,
+    beta_offsets_directory,
     load_smpl_model,
     startup_spheremesh_template_path,
 )
@@ -162,6 +164,23 @@ def _build_heatmap_lookup_table() -> pv.LookupTable:
         scalar_range=(-HEATMAP_DISTANCE_LIMIT_MM, HEATMAP_DISTANCE_LIMIT_MM),
         above_range_color=HEATMAP_CUTOFF_COLOR,
     )
+
+
+def _style_heatmap_actor(actor) -> None:
+    """Make actor draw its HEATMAP_SCALARS_NAME point data as the banded, flat-lit heatmap."""
+    actor_property = actor.GetProperty()
+    actor_property.SetAmbient(HEATMAP_AMBIENT)
+    actor_property.SetDiffuse(HEATMAP_DIFFUSE)
+    actor_property.SetSpecular(0.0)
+    mapper = actor.GetMapper()
+    mapper.SetLookupTable(_build_heatmap_lookup_table())
+    mapper.SetScalarRange(-HEATMAP_DISTANCE_LIMIT_MM, HEATMAP_DISTANCE_LIMIT_MM)
+    mapper.SetScalarModeToUsePointFieldData()
+    mapper.SelectColorArray(HEATMAP_SCALARS_NAME)
+    # Interpolating the distance, not the colour, keeps every band edge sharp
+    # across a triangle instead of blending the two bands.
+    mapper.SetInterpolateScalarsBeforeMapping(True)
+    mapper.ScalarVisibilityOn()
 
 
 def _slider_int_for_beta(v: float) -> int:
@@ -2045,6 +2064,14 @@ class MainWindow(QMainWindow):
         edit_menu.addAction("Undo")
         edit_menu.addAction("Redo")
 
+        view_menu = menubar.addMenu("View")
+        self.triple_view_action = view_menu.addAction("Triple View")
+        self.triple_view_action.setCheckable(True)
+        self.triple_view_action.setShortcut("T")
+        self.triple_view_action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+        self.triple_view_action.setAutoRepeat(False)
+        self.triple_view_action.toggled.connect(self._on_triple_view_toggled)
+
         # Create the main frame
         self.central_widget = QWidget()
         self.setCentralWidget(self.central_widget)
@@ -2303,8 +2330,8 @@ class MainWindow(QMainWindow):
         # Load beta offset CSVs (beta*.csv) from fixed offsets directory.
         self.load_beta_offsets_button = QPushButton("Load Beta Offsets")
         self.load_beta_offsets_button.setToolTip(
-            "Load beta*.csv files from python/SphereMeshTool/data/offsets "
-            "(sphere_id, dx, dy, dz, dr) to drive sphere positions/radii."
+            "Load beta*.csv files (sphere_id, dx, dy, dz, dr) to drive sphere positions/radii: "
+            "data/offsets for the male body model, data/offsets_female for the female one."
         )
         self.load_beta_offsets_button.clicked.connect(self.load_beta_offsets_clicked)
         self.ui_layout.addWidget(self.load_beta_offsets_button)
@@ -2410,6 +2437,17 @@ class MainWindow(QMainWindow):
         self.sphere_manager.set_lbs_binding_enabled(
             self.theta_slider_group.lbs_binding_checkbox.isChecked()
         )
+
+        self.triple_view = TripleView(
+            self.plotter,
+            self.sphere_manager,
+            lambda: self.mesh_actor,
+            _style_heatmap_actor,
+            HEATMAP_SCALARS_NAME,
+        )
+        # While the view is split: (setter, getter, value before, value it set) per control.
+        self._controls_before_triple_view = []
+        self._info_panel_hidden_before_triple_view = False
 
         # Link sphere manager to info panel
         self.info_panel.sphere_manager = self.sphere_manager
@@ -2528,6 +2566,8 @@ class MainWindow(QMainWindow):
             up = (0.0, 1.0, 0.0)
         self.plotter.camera_position = (pos, focal, up)
         self.plotter.reset_camera_clipping_range()
+        # The preset distance suits the full window, not a third of it.
+        self.triple_view.refit()
         self.plotter.render()
 
     def _get_scene_bounds(self):
@@ -2956,8 +2996,14 @@ class MainWindow(QMainWindow):
             user_theta, user_beta = self.theta, self.beta
             fit_beta = default_beta_tensor()
             self.theta, self.beta = default_theta_tensor(), fit_beta
+            # The offsets belong to the old template; the new gender's come back once
+            # its template is bound, snapshotted at the betas it was fitted at.
+            offsets_were_loaded = self.sphere_manager.has_beta_offsets_loaded()
+            self.sphere_manager.clear_beta_offsets()
             self._load_spheremesh_template_for_gender(gender)
             self.update_smplmodel(update_radius=True, update_pose=True)
+            if offsets_were_loaded:
+                self.sphere_manager.load_beta_offsets_from_dir(str(beta_offsets_directory(gender)))
             self.theta, self.beta = user_theta, user_beta
             if not tc.equal(user_beta, fit_beta):
                 # As a beta change: the rest skeleton, and the LBS weights, belong to the betas.
@@ -3240,8 +3286,8 @@ class MainWindow(QMainWindow):
         return True
 
     def load_beta_offsets_clicked(self):
-        """Load all beta*.csv files from the fixed data/offsets directory."""
-        data_dir = data_file("offsets")
+        """Load all beta*.csv files from the offsets directory of the current body model."""
+        data_dir = beta_offsets_directory(self.gender)
         if self.sphere_manager.get_sphere_count() == 0:
             QMessageBox.warning(
                 self,
@@ -3851,6 +3897,8 @@ class MainWindow(QMainWindow):
         movement_y = release_y - press_position[1]
         if movement_x * movement_x + movement_y * movement_y > CONNECTION_CLICK_MAX_MOVEMENT_PIXELS ** 2:
             return  # a camera drag, not a click
+        if not self.plotter.renderer.IsInViewport(release_x, release_y):
+            return  # a pane of Triple View that only shows
         if self._connection_click_with_control:
             self._toggle_sphere_at_display_position(release_x, release_y)
         else:
@@ -3862,6 +3910,8 @@ class MainWindow(QMainWindow):
         vtkSphereWidget does not expose its actor; it is the renderer actor whose property
         is the widget's sphere property.
         """
+        if not self.plotter.renderer.IsInViewport(display_x, display_y):
+            return None  # a pane of Triple View that only shows
         sphere_index_by_property_address = {
             sphere.widget.GetSphereProperty().GetAddressAsString(""): sphere_index
             for sphere_index, sphere in enumerate(self.sphere_manager.spheres)
@@ -4088,6 +4138,38 @@ class MainWindow(QMainWindow):
             
             self.plotter.render()
     
+    def _on_triple_view_toggled(self, enabled: bool):
+        """View > Triple View: the same body three times (overlay, sphere mesh, heatmap).
+
+        Switching on shows the sphere mesh opaque over the body in the left pane; switching
+        off puts those controls back, except any the user has changed in the meantime.
+        """
+        if enabled:
+            controls = (
+                (self.checkbox_show_model.setChecked, self.checkbox_show_model.isChecked, True),
+                (self.checkbox_show_spheremeshes.setChecked, self.checkbox_show_spheremeshes.isChecked, True),
+                (self.checkbox_show_sphere_widgets.setChecked, self.checkbox_show_sphere_widgets.isChecked, True),
+                (self.checkbox_show_heatmap.setChecked, self.checkbox_show_heatmap.isChecked, False),
+                (self.opacity_slider.setValue, self.opacity_slider.value, self.opacity_slider.maximum()),
+            )
+            self._controls_before_triple_view = [
+                (setter, getter, getter(), value) for setter, getter, value in controls
+            ]
+            for setter, _getter, value in controls:
+                setter(value)
+            # The panel would cover the heatmap pane.
+            self._info_panel_hidden_before_triple_view = self.info_panel.isHidden()
+            self.info_panel.hide()
+            self.triple_view.enable()
+        else:
+            self.triple_view.disable()
+            for setter, getter, value_before, value_set in self._controls_before_triple_view:
+                if getter() == value_set:
+                    setter(value_before)
+            self._controls_before_triple_view = []
+            self.info_panel.setHidden(self._info_panel_hidden_before_triple_view)
+        self.plotter.render()
+
     def toggle_spheremeshes(self, state):
         """Toggle spheremesh rendering"""
         if not self.sphere_manager:
@@ -4185,20 +4267,9 @@ class MainWindow(QMainWindow):
                 self._body_lighting_before_heatmap = (
                     body_property.GetAmbient(), body_property.GetDiffuse(), body_property.GetSpecular()
                 )
-            body_property.SetAmbient(HEATMAP_AMBIENT)
-            body_property.SetDiffuse(HEATMAP_DIFFUSE)
-            body_property.SetSpecular(0.0)
-
             self._heatmap_fingerprint = None
             self._refresh_heatmap_if_stale()
-            mapper.SetLookupTable(_build_heatmap_lookup_table())
-            mapper.SetScalarRange(-HEATMAP_DISTANCE_LIMIT_MM, HEATMAP_DISTANCE_LIMIT_MM)
-            mapper.SetScalarModeToUsePointFieldData()
-            mapper.SelectColorArray(HEATMAP_SCALARS_NAME)
-            # Interpolating the distance, not the colour, keeps every band edge sharp
-            # across a triangle instead of blending the two bands.
-            mapper.SetInterpolateScalarsBeforeMapping(True)
-            mapper.ScalarVisibilityOn()
+            _style_heatmap_actor(self.mesh_actor)
 
             # Use plotter's remove_scalar_bar so internal state is cleared (fixes re-add on 3rd click)
             if heatmap_title in self.plotter.scalar_bars:

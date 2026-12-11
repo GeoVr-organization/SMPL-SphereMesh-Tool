@@ -180,6 +180,10 @@ class SphereConnection:
             return self._selected_color
         return self._random_color if self._random_color is not None else "gray"
 
+    def get_surface_actors(self) -> list:
+        """The actors drawing the capsuloid / prysmoid; empty until it is first shown."""
+        return list(self._actors)
+
     def get_pickable_actors(self):
         """Visible actors a click can land on: the connector and, if shown, the spheremesh."""
         pickable_actors = []

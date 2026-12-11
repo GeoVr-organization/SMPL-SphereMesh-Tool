@@ -14,7 +14,8 @@ Usage
       -> also copies the result over data/template.txt
 
 The fitting surface is SMFitting/examples/SMPL_starpose_head.obj (body plus head), so the
-head sphere is constrained. Override it with --obj.
+head sphere is constrained. Override it with --obj. --head-radius sets the radius of the
+pinned head sphere for one run (the male-tuned default is 0.060 m).
 """
 
 from __future__ import annotations
@@ -32,9 +33,16 @@ DEFAULT_OBJ_PATH = FITTING_DIRECTORY / "examples" / "SMPL_starpose_head.obj"
 INSTALL_PATH = REPOSITORY_ROOT / "data" / "template.txt"
 
 
-def run_fit(template_path: Path, obj_path: Path, output_path: Path) -> dict:
-    """Run main.py headless on template_path and save the hernia-loop result to output_path."""
+def run_fit(template_path: Path, obj_path: Path, output_path: Path, head_radius: float | None = None) -> dict:
+    """Run main.py headless on template_path and save the hernia-loop result to output_path.
+
+    head_radius replaces HeadJointPin.headSphereRadius for this run (the notebook reads it at
+    import, so it is set on the module first); None keeps the notebook's value.
+    """
     sys.path.insert(0, str(FITTING_DIRECTORY))
+    if head_radius is not None:
+        import HeadJointPin
+        HeadJointPin.headSphereRadius = head_radius
     spec = importlib.util.spec_from_file_location("fitting_notebook", NOTEBOOK_PATH)
     notebook_module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(notebook_module)
@@ -51,6 +59,7 @@ def main() -> int:
     parser.add_argument("template", type=Path, help="engine .txt sphere mesh to fit (star pose)")
     parser.add_argument("--output", type=Path, help="where to save the fit (default SMFitting/output/<name>_fitted.txt)")
     parser.add_argument("--obj", type=Path, default=DEFAULT_OBJ_PATH, help="surface to fit to")
+    parser.add_argument("--head-radius", type=float, help="radius in m of the pinned head sphere (default: HeadJointPin.headSphereRadius)")
     parser.add_argument("--install", action="store_true", help="copy the result over data/template.txt")
     arguments = parser.parse_args()
 
@@ -63,7 +72,7 @@ def main() -> int:
             return 1
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    final_iteration = run_fit(template_path, obj_path, output_path)
+    final_iteration = run_fit(template_path, obj_path, output_path, arguments.head_radius)
     print(f"[fit] {final_iteration['solves']} solves, {final_iteration['hernias']} hernias left, "
           f"min d {final_iteration['min d [mm]']:.2f} mm -> {output_path}")
     if arguments.install:

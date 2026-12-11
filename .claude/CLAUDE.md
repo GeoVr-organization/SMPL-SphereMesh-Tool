@@ -21,7 +21,7 @@ when matching files are touched. Agents for recurring jobs live in `.claude/agen
 | Run the app | `uv run python main.py` |
 | Packaging self-test | `uv run python main.py --selftest` |
 | Windows build | `uv run python build_exe.py` (see README) |
-| GUI tests (headless, real `MainWindow`) | `uv run python scripts/test_spheremesh_port.py`, `scripts/test_divide_connection.py`, `scripts/test_color_schemes.py`, `scripts/test_fit_spheres_ui.py`, `scripts/test_random_pose_shape.py`, `scripts/test_lbs_binding.py`, `scripts/test_star_pose_startup.py`, `scripts/test_ctrl_select_connection.py`, `scripts/test_delete_connection.py`, `scripts/test_sphere_click_picking.py` |
+| GUI tests (headless, real `MainWindow`) | `uv run python scripts/test_spheremesh_port.py`, `scripts/test_divide_connection.py`, `scripts/test_color_schemes.py`, `scripts/test_fit_spheres_ui.py`, `scripts/test_random_pose_shape.py`, `scripts/test_lbs_binding.py`, `scripts/test_star_pose_startup.py`, `scripts/test_ctrl_select_connection.py`, `scripts/test_delete_connection.py`, `scripts/test_sphere_click_picking.py`, `scripts/test_triple_view.py` |
 | Rigid vs LBS binding against the posed body | `uv run python scripts/compare_binding_modes.py [--json out.json]` |
 | SphereMesh class test | `scripts/test_sphere_mesh.py` |
 | Fitter tests | `scripts/test_sphere_fit.py`, `scripts/test_sphere_fit_inflation.py` |
@@ -119,7 +119,21 @@ Data:
     with the P = 1 family 1.3.
   - The 60-sphere family 1.2 (`data/template_male_1.1_starpose.txt` seed,
     `data/template_male_1.2_starpose.txt` control) stays in `data/`, unused.
-  - female: `data/template_female_1.0.json`.
+  - female (2026-12-11): startup template `data/template_female_control.txt`, offsets in
+    `data/offsets_female` (66 rows each). `beta_offsets_directory(gender)` in `src/smpl_models.py`
+    picks the directory; Load Beta Offsets uses the current body model's, and a gender switch
+    reloads the new gender's when offsets were loaded.
+    - Steps: `scripts/fit_template.py data/template_female_base.txt --obj
+      SMFitting/examples/SMPL_female.obj --head-radius 0.047` gives the seed `data/template_female.txt`;
+      `scripts/export_beta_objs.py` writes `SMFitting/examples/OBJ_female/female_base.obj` and
+      `female_beta0..9.obj` (the vertices of `SMPL_female.obj`, no normals, so base and betas get the
+      same area-weighted ones); `mainbeta.py` on them gives `SMFitting/output/female/control.txt`
+      (= the startup template) and `betaN.txt`; `extract_beta_offsets.py` writes the CSVs.
+    - `HeadJointPin.headJointBySurface` is keyed by file name, so every OBJ needs an entry
+      (`female_*` for these). The head sphere (s12) is pinned at r = 0.047, not the male 0.060.
+    - Drift of the control from its seed: median 0.6 mm, max 19.6 mm (s39).
+    - Test: `scripts/test_gender_beta_offsets.py`.
+  - Other: `data/template_female_1.0.json`.
   - Scripts that fit on the neutral body keep `spheremesh_template_path`
     (`data/template_*_1.0.json`).
 - **GUI saves:** `data/save_DDMMYYYY_HHMM.json` plus a named `.txt`.
@@ -366,3 +380,19 @@ Topology docs:
   - Code: `MainWindow._leave_only_frontmost_sphere_widget`, `_on_right_press_before_widgets`,
     `_on_release_claimed_by_sphere_widget`.
   - Test: `scripts/test_sphere_click_picking.py`.
+- **Triple View (2026-12-11):**
+  - What it does: View > Triple View (or T) splits the 3D view into three panes sharing one
+    camera: the tool's own view (all edits and controls work there), the sphere mesh alone,
+    and the body as a heatmap with its legend.
+  - On entry it frames the whole body, shows the spheremeshes at opacity 1.0 and hides the
+    InfoPanel; on exit it restores those and the camera, except controls changed meanwhile.
+  - Mechanism: two extra `vtkRenderer`s, brought up to date from the render window's
+    `StartEvent`, so edit, pose and shape paths don't know about it. Sphere mesh actors are
+    mirrored (shared mapper and property). Clicks outside the left pane pick nothing.
+  - The two extra renderers are `SetInteractive(False)`; otherwise sphere widgets switched on
+    with the mouse over them move there, and a drag there sets the clipping range from that
+    pane alone. After moving the camera to a preset, call `TripleView.refit()`.
+  - An exception inside a Qt slot closes the app without a traceback (exit 127 in Git Bash):
+    run with `-X faulthandler` or call the method directly to see it.
+  - Code: `src/triple_view.py`, `MainWindow._on_triple_view_toggled`.
+  - Test: `scripts/test_triple_view.py`.

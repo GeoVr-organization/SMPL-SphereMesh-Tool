@@ -2144,6 +2144,13 @@ class SphereManager:
     # Beta-offset API
     # ---------------------------------------------------------------------------
 
+    def clear_beta_offsets(self) -> None:
+        """Forget the loaded beta offsets and their template snapshot."""
+        self.offsets_pos = {}
+        self.offsets_r = {}
+        self._beta_template_pos = None
+        self._beta_template_r = None
+
     def has_beta_offsets_loaded(self) -> bool:
         """True after ``load_beta_offsets_from_dir`` successfully loaded CSVs and a template."""
         return bool(self.offsets_pos) and self._beta_template_pos is not None

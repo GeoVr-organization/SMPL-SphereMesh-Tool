@@ -36,6 +36,15 @@ _GENDER_TO_TEMPLATE_FILENAME: dict[str, str] = {
 # notebooks rewrite. Scripts that fit on the neutral body keep using spheremesh_template_path.
 _GENDER_TO_STARTUP_TEMPLATE_FILENAME: dict[str, str] = {
     MALE: "template.txt",
+    FEMALE: "template_female_control.txt",
+}
+
+# Beta offsets (betaN.csv, one row per sphere) of each body model, under data/. They are
+# taken against that gender's startup template, so they only fit it: the female ones are
+# against template_female_control.txt (SMFitting/mainbeta.py seeded with template_female.txt).
+_GENDER_TO_BETA_OFFSETS_DIRECTORY: dict[str, str] = {
+    MALE: "offsets",
+    FEMALE: "offsets_female",
 }
 
 # Loading an .npz and building the torch buffers takes about a second, so keep every
@@ -71,6 +80,17 @@ def startup_spheremesh_template_path(gender: str) -> Path:
     if startup_filename is None:
         return spheremesh_template_path(gender)
     return data_file(startup_filename)
+
+
+def beta_offsets_directory(gender: str) -> Path:
+    """Directory of the betaN.csv offsets that go with *gender*'s startup template."""
+    try:
+        directory_name = _GENDER_TO_BETA_OFFSETS_DIRECTORY[gender]
+    except KeyError:
+        raise ValueError(
+            f"Unknown SMPL gender {gender!r}; expected one of {GENDERS}"
+        ) from None
+    return data_file(directory_name)
 
 
 def load_smpl_model(gender: str) -> SMPL:
