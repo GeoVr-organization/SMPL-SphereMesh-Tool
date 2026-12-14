@@ -169,12 +169,16 @@ class SphereManager:
         #
         # The key is the numeric index parsed from the filename (e.g. beta3.csv -> 3),
         # so each CSV maps exactly to the SMPL beta slider with the same index.
-        # Template is the sphere state snapshot taken at load time.
+        # _applied_offset_* is what the offsets currently add to each sphere, applied_beta the
+        # betas that amount belongs to.
         # ---------------------------------------------------------------------------
         self.offsets_pos: Dict[int, np.ndarray] = {}   # beta_index -> (N, 3)
         self.offsets_r:   Dict[int, np.ndarray] = {}   # beta_index -> (N,)
-        self._beta_template_pos: Optional[np.ndarray] = None  # (N, 3)
-        self._beta_template_r:   Optional[np.ndarray] = None  # (N,)
+        self._applied_offset_pos: Optional[np.ndarray] = None  # (N, 3)
+        self._applied_offset_r:   Optional[np.ndarray] = None  # (N,)
+        self.applied_beta = np.zeros(10, dtype=np.float64)
+        # The betas the loaded file's spheres were saved with (0 if it does not say).
+        self.loaded_file_beta = np.zeros(10, dtype=np.float64)
 
     def _compute_touch_radius_and_nearest_vertex(self, sphere: ManagedSphere, mesh_points):
         """Compute touch radius from the globally closest SMPL vertex."""
@@ -833,6 +837,12 @@ class SphereManager:
 
         self.spheres[i].delete_widget()
         del self.spheres[i]
+        if self._applied_offset_r is not None and i < len(self._applied_offset_r):
+            self._applied_offset_pos = np.delete(self._applied_offset_pos, i, axis=0)
+            self._applied_offset_r = np.delete(self._applied_offset_r, i)
+            for beta_index in self.offsets_pos:
+                self.offsets_pos[beta_index] = np.delete(self.offsets_pos[beta_index], i, axis=0)
+                self.offsets_r[beta_index] = np.delete(self.offsets_r[beta_index], i)
 
         # Only now: set_sphere_indices rebuilds the geometry from self.spheres, which must
         # already be the shortened list the new indices point into.
@@ -989,20 +999,20 @@ class SphereManager:
         self, new_index: int, endpoint_indices: Tuple[int, ...]
     ) -> None:
         """Give the new sphere the mean of its endpoints' beta rows (exact: the model is linear)."""
-        if self._beta_template_pos is None or self._beta_template_r is None:
+        if self._applied_offset_pos is None or self._applied_offset_r is None:
             return
-        if self._beta_template_pos.shape[0] != new_index:
+        if self._applied_offset_pos.shape[0] != new_index:
             print(
-                f"[warn] Divide: beta offsets cover {self._beta_template_pos.shape[0]} spheres, "
+                f"[warn] Divide: beta offsets cover {self._applied_offset_pos.shape[0]} spheres, "
                 f"not {new_index}; the new sphere will not follow the beta sliders"
             )
             return
         endpoint_rows = list(endpoint_indices)
-        self._beta_template_pos = np.vstack(
-            [self._beta_template_pos, self._beta_template_pos[endpoint_rows].mean(axis=0)]
+        self._applied_offset_pos = np.vstack(
+            [self._applied_offset_pos, self._applied_offset_pos[endpoint_rows].mean(axis=0)]
         )
-        self._beta_template_r = np.append(
-            self._beta_template_r, self._beta_template_r[endpoint_rows].mean()
+        self._applied_offset_r = np.append(
+            self._applied_offset_r, self._applied_offset_r[endpoint_rows].mean()
         )
         for beta_index in self.offsets_pos:
             self.offsets_pos[beta_index] = np.vstack(
@@ -1801,8 +1811,11 @@ class SphereManager:
             f"{singular_blend_count} singular under the current pose"
         )
 
-    def update_sphere_positions(self):
-        """Pose every bound sphere: rigid on its parent joint, or LBS when lbs_binding_enabled."""
+    def update_sphere_positions(self, redraw: bool = True):
+        """Pose every bound sphere: rigid on its parent joint, or LBS when lbs_binding_enabled.
+
+        redraw=False moves the spheres only, for a state that another call will draw.
+        """
         if self.skeleton is None or self.rest_skeleton is None:
             return
         skin_rotations, skin_translations = self._skinning_transforms()
@@ -1844,6 +1857,9 @@ class SphereManager:
                     new_center = blend_rotation @ rest_center + blend_translation
 
             sp.set_center_force(new_center)
+
+        if not redraw:
+            return
 
         def _update_all_connection_meshes() -> None:
             for c in self.connections:
@@ -2145,15 +2161,16 @@ class SphereManager:
     # ---------------------------------------------------------------------------
 
     def clear_beta_offsets(self) -> None:
-        """Forget the loaded beta offsets and their template snapshot."""
+        """Forget the loaded beta offsets and what they added to the spheres."""
         self.offsets_pos = {}
         self.offsets_r = {}
-        self._beta_template_pos = None
-        self._beta_template_r = None
+        self._applied_offset_pos = None
+        self._applied_offset_r = None
+        self.applied_beta = np.zeros(10, dtype=np.float64)
 
     def has_beta_offsets_loaded(self) -> bool:
-        """True after ``load_beta_offsets_from_dir`` successfully loaded CSVs and a template."""
-        return bool(self.offsets_pos) and self._beta_template_pos is not None
+        """True after ``load_beta_offsets_from_dir`` successfully loaded CSVs."""
+        return bool(self.offsets_pos) and self._applied_offset_pos is not None
 
     @staticmethod
     def _parse_beta_index(path: str) -> Optional[int]:
@@ -2188,15 +2205,17 @@ class SphereManager:
                     print(f"[warn] {path}: sphere_id {sid} out of range [0, {num_spheres}), skipped")
         return dp, dr
 
-    def load_beta_offsets_from_dir(self, data_dir: str) -> None:
+    def load_beta_offsets_from_dir(self, data_dir: str, require_every_sphere: bool = False) -> None:
         """Scan *data_dir* for beta*.csv files and load them as offset modes.
 
         Each file's name determines which SMPL beta slider it corresponds to:
         ``beta0.csv`` maps to beta[0], ``beta3.csv`` to beta[3], etc.
         Missing indices simply contribute zero offset for that slider.
 
-        Also snapshots the current sphere state as the rest template.
-        Replaces any previously loaded offsets.
+        Replaces any previously loaded offsets. The spheres are not moved: the first load
+        takes them as the shape of betas 0, a reload keeps what was already added.
+        With require_every_sphere, CSVs made for another sphere count are not loaded: rows
+        are matched to spheres by index, so they would land on the wrong ones.
         """
         n = len(self.spheres)
         if n == 0:
@@ -2217,6 +2236,12 @@ class SphereManager:
                 print(f"[warn] skipping {p}: cannot parse beta index from filename")
                 continue
             try:
+                if require_every_sphere:
+                    with open(p, newline="") as offsets_file:
+                        row_count = sum(1 for _ in csv.DictReader(offsets_file))
+                    if row_count != n:
+                        print(f"[warn] beta offsets not loaded: {p} has {row_count} rows, {n} spheres")
+                        return
                 dp, dr = self._load_single_beta_csv(p, n)
                 new_offsets_pos[beta_idx] = dp
                 new_offsets_r[beta_idx]   = dr
@@ -2231,56 +2256,80 @@ class SphereManager:
         self.offsets_pos = new_offsets_pos
         self.offsets_r   = new_offsets_r
 
-        # Snapshot current sphere state as the template (rest configuration).
-        self._beta_template_pos = np.array(
-            [s.get_center() for s in self.spheres], dtype=np.float64
-        )
-        self._beta_template_r = np.array(
-            [float(s.get_radius()) for s in self.spheres], dtype=np.float64
-        )
+        if self._applied_offset_r is None:
+            # First load: the spheres have the shape their file was saved in.
+            self.applied_beta = self.loaded_file_beta.copy()
+            self._applied_offset_pos, self._applied_offset_r = self._beta_offset_totals(self.applied_beta)
+        else:
+            # A reload: keep what the spheres carry; added spheres carry nothing.
+            kept = min(n, len(self._applied_offset_r))
+            applied_pos = np.zeros((n, 3), dtype=np.float64)
+            applied_r = np.zeros(n, dtype=np.float64)
+            applied_pos[:kept] = self._applied_offset_pos[:kept]
+            applied_r[:kept] = self._applied_offset_r[:kept]
+            self._applied_offset_pos, self._applied_offset_r = applied_pos, applied_r
         indices = sorted(new_offsets_pos.keys())
         print(f"Beta offsets ready: indices {indices}, {n} spheres")
 
-    def apply_beta_offsets(self, beta) -> None:
-        """Apply beta-weighted sphere offsets on top of the template.
+    def _beta_offset_totals(self, betas_np) -> tuple:
+        """(N, 3) centre and (N,) radius amounts the loaded offsets add at betas_np."""
+        total_pos = np.zeros_like(next(iter(self.offsets_pos.values())))
+        total_r = np.zeros_like(next(iter(self.offsets_r.values())))
+        for k, dp in self.offsets_pos.items():
+            if k < len(betas_np):
+                total_pos += betas_np[k] * dp
+                total_r   += betas_np[k] * self.offsets_r[k]
+        return total_pos, total_r
+
+    def apply_beta_offsets(self, beta, redraw: bool = True) -> None:
+        """Move the spheres from the betas they have to *beta* along the loaded offsets.
 
         beta : array-like of length >= 1  (torch.Tensor or numpy array).
                Each loaded beta{k}.csv is multiplied by beta[k].
                Indices with no CSV file contribute zero.
 
-        Formula (per sphere i, summed only over loaded indices k):
-            new_pos_i = template_pos_i + Σ_k  beta[k] * offsets_pos[k][i]
-            new_r_i   = template_r_i   + Σ_k  beta[k] * offsets_r[k][i]
-
-        No-op when no offsets have been loaded.
-
-        # Extension point: topology scaling and safety clamping can be inserted
-        # here as a multiplier on delta_pos / delta_r before set_*_force calls.
+        Only the difference is added, on top of what the sphere holds now, so manual edits
+        survive the sliders and a pose change (same betas) touches nothing. A moved sphere is
+        rebound there, so later FK keeps it. The offsets were fitted in the star pose: call
+        this with the spheres in that pose (MainWindow._apply_current_beta sees to it).
+        redraw=False leaves the connection meshes to the caller.
         """
-        if not self.offsets_pos or self._beta_template_pos is None:
+        if not self.has_beta_offsets_loaded():
             return
 
-        # Convert beta to a plain float64 numpy vector.
+        # Convert beta to a plain float64 numpy vector (a copy: the sliders edit theirs in place).
         if hasattr(beta, "detach"):
-            betas_np = beta.detach().cpu().numpy().astype(np.float64).ravel()
-        else:
-            betas_np = np.asarray(beta, dtype=np.float64).ravel()
+            beta = beta.detach().cpu().numpy()
+        betas_np = np.array(beta, dtype=np.float64).ravel()
+        if np.array_equal(betas_np, self.applied_beta):
+            return
 
-        n = self._beta_template_pos.shape[0]
-        delta_pos = np.zeros((n, 3), dtype=np.float64)
-        delta_r   = np.zeros(n,      dtype=np.float64)
+        target_pos, target_r = self._beta_offset_totals(betas_np)
 
-        for k, dp in self.offsets_pos.items():
-            if k < len(betas_np):
-                delta_pos += betas_np[k] * dp
-                delta_r   += betas_np[k] * self.offsets_r[k]
+        for i in range(min(len(self.spheres), len(target_r))):
+            sphere = self.spheres[i]
+            unshaped_radius = self._base_radius(i) - self._applied_offset_r[i]
+            new_radius = max(float(unshaped_radius + target_r[i]), _MIN_RADIUS_BETA)
+            self._applied_offset_r[i] = new_radius - unshaped_radius
+            if self._uniform_radius_override_active:
+                self._pre_uniform_radius_by_index[i] = new_radius
+            else:
+                sphere.set_radius_force(new_radius)
 
-        for i in range(min(len(self.spheres), n)):
-            new_center = self._beta_template_pos[i] + delta_pos[i]
-            new_radius = max(float(self._beta_template_r[i] + delta_r[i]), _MIN_RADIUS_BETA)
-            self.spheres[i].set_center_force(new_center)
-            self.spheres[i].set_radius_force(new_radius)
+            shift = target_pos[i] - self._applied_offset_pos[i]
+            if not shift.any():
+                continue
+            self._applied_offset_pos[i] = target_pos[i]
+            new_center = sphere.get_center() + shift
+            sphere.set_center_force(new_center)
+            parent = sphere.get_parent_joint()
+            if parent is not None and self.skeleton is not None and self.rest_skeleton is not None:
+                sphere.set_parent_joint(parent, self._rest_offset_from_posed_center(i, new_center))
+        self.applied_beta = betas_np
 
+        self._apply_uniform_radius_preview()
+        if not redraw:
+            return
         for c in self.connections:
             c.update_mesh()
         self.update_sphere_information_callback()
@@ -2312,6 +2361,9 @@ class SphereManager:
             "spheres": spheres_out,
             "connections": connections_out,
         }
+        if self.applied_beta.any():
+            # The spheres carry the offsets of these betas; a load must not add them again.
+            payload["beta"] = self.applied_beta.tolist()
         with open(filepath, "w") as f:
             json.dump(payload, f, indent=2)
         self.clear_unsaved_changes()
@@ -2340,6 +2392,9 @@ class SphereManager:
             for s in self.spheres:
                 s.delete_widget()
             self.spheres.clear()
+            self.clear_beta_offsets()
+            self.loaded_file_beta = np.array(data.get("beta", [0.0] * 10), dtype=np.float64)
+            self._pre_uniform_radius_by_index.clear()
             self.selected_sphere_index = None
         else:
             base_index = len(self.spheres)
@@ -2427,6 +2482,9 @@ class SphereManager:
         for i in range(base_index, len(self.spheres)):
             if self.spheres[i].get_rest_offset() is None:
                 self.assign_parent_joint(i)
+
+        if clear_existing:
+            self._apply_uniform_radius_preview()  # Inflate on: preview the new spheres too
 
         if self.spheres:
             self.selected_sphere_index = len(self.spheres) - 1

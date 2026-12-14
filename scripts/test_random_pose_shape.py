@@ -306,6 +306,7 @@ def main() -> int:
     beta_group.load_betas_from_text()
     app.processEvents()
     check(shape_picker.label.text() == f"Shape 5 / {shape_count} (edited)", "Load betas is marked as an edit", shape_picker.label.text())
+    check(beta_group.beta_line_edit.text() == "", "Load betas clears the text field")
 
     print("\nShape Reset")
     beta_group.reset()

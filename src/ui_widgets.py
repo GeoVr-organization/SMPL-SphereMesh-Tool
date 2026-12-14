@@ -982,6 +982,7 @@ class BetaSliderGroup(QGroupBox):
             )
             return
         self._set_beta_values(raw)
+        self.beta_line_edit.clear()
         self.random_shape_slider.mark_edited()
         self.valuesChanged.emit(self.beta)
 
@@ -2330,8 +2331,9 @@ class MainWindow(QMainWindow):
         # Load beta offset CSVs (beta*.csv) from fixed offsets directory.
         self.load_beta_offsets_button = QPushButton("Load Beta Offsets")
         self.load_beta_offsets_button.setToolTip(
-            "Load beta*.csv files (sphere_id, dx, dy, dz, dr) to drive sphere positions/radii: "
-            "data/offsets for the male body model, data/offsets_female for the female one."
+            "Reload the beta*.csv files (sphere_id, dx, dy, dz, dr) that drive sphere positions/radii: "
+            "data/offsets for the male body model, data/offsets_female for the female one. "
+            "Loaded automatically at startup, on a body model switch and on Load Topology."
         )
         self.load_beta_offsets_button.clicked.connect(self.load_beta_offsets_clicked)
         self.ui_layout.addWidget(self.load_beta_offsets_button)
@@ -2505,6 +2507,7 @@ class MainWindow(QMainWindow):
             self.sphere_manager.update_sphere_positions()
             self.sphere_manager.initialize_radius_scaling_from_mesh(mesh)
             self.sphere_manager.report_lbs_binding_status()
+            self._load_matching_beta_offsets()
         except (ValueError, OSError, json.JSONDecodeError) as e:
             print(f"Could not load {load_path}: {e}")
 
@@ -2750,6 +2753,7 @@ class MainWindow(QMainWindow):
             self.sphere_manager.rest_skeleton = Skeleton(
                 joints_rest_np, kintree, Rs_rest_np, rs_are_global=rest_rs_global
             )
+            self._rest_skeleton_beta = self.beta.clone()
             # Store rest-pose vertex positions so assign_parent_joint can look up skin weights.
             self.sphere_manager.set_rest_mesh_points(
                 verts_rest.detach().cpu().numpy()
@@ -2996,19 +3000,17 @@ class MainWindow(QMainWindow):
             user_theta, user_beta = self.theta, self.beta
             fit_beta = default_beta_tensor()
             self.theta, self.beta = default_theta_tensor(), fit_beta
-            # The offsets belong to the old template; the new gender's come back once
-            # its template is bound, snapshotted at the betas it was fitted at.
-            offsets_were_loaded = self.sphere_manager.has_beta_offsets_loaded()
+            # The offsets belong to the old template; the new gender's are loaded once
+            # its template is bound, at the betas it was fitted at.
             self.sphere_manager.clear_beta_offsets()
             self._load_spheremesh_template_for_gender(gender)
             self.update_smplmodel(update_radius=True, update_pose=True)
-            if offsets_were_loaded:
-                self.sphere_manager.load_beta_offsets_from_dir(str(beta_offsets_directory(gender)))
+            self._load_matching_beta_offsets()
             self.theta, self.beta = user_theta, user_beta
-            if not tc.equal(user_beta, fit_beta):
-                # As a beta change: the rest skeleton, and the LBS weights, belong to the betas.
-                self.sphere_manager.rest_skeleton = None
-            self.update_smplmodel(update_radius=True, update_pose=True)
+            if tc.equal(user_beta, fit_beta):
+                self.update_smplmodel(update_radius=True, update_pose=True)
+            else:
+                self._apply_current_beta()
             self._post_load_refresh()
         finally:
             QApplication.restoreOverrideCursor()
@@ -3016,10 +3018,40 @@ class MainWindow(QMainWindow):
     def _on_beta_changed(self, beta):
         """Handle beta value changes from slider group"""
         self.beta = beta
-        if self.sphere_manager:
+        self._apply_current_beta()
+
+    def _apply_current_beta(self):
+        """Reshape the body and the spheres to self.beta.
+
+        The beta offsets were fitted in the star pose, so under another pose the spheres are
+        taken there, reshaped, and posed again.
+        """
+        user_theta, new_beta = self.theta, self.beta
+        fit_theta = default_theta_tensor()
+        if self.sphere_manager.has_beta_offsets_loaded() and not tc.equal(user_theta, fit_theta):
+            # Unbound spheres (Add Sphere) are bound where they are shown, in the user's pose.
+            for sphere_index, sphere in enumerate(self.sphere_manager.spheres):
+                if sphere.get_parent_joint() is None:
+                    self.sphere_manager.assign_parent_joint(sphere_index)
+            # First to the star pose in the shape the spheres still have, then reshape. Rebuild
+            # the rest skeleton only if it is another shape's: that re-derives the LBS weights.
+            self.theta, self.beta = fit_theta, tc.tensor(self.sphere_manager.applied_beta)
+            if not tc.equal(self.beta, self._rest_skeleton_beta):
+                self.sphere_manager.rest_skeleton = None
+            self.update_smplmodel(render=False)
+            self.beta = new_beta
             self.sphere_manager.rest_skeleton = None
-        #measure_time(lambda:self.update_smplmodel(update_radius=True,update_pose=False),label="update_smplmodel")
-        self.update_smplmodel(update_radius=True,update_pose=False)
+            self.update_smplmodel(render=False)
+            self.theta = user_theta
+        else:
+            self.sphere_manager.rest_skeleton = None
+        self.update_smplmodel()
+
+    def _load_matching_beta_offsets(self):
+        """Load the body model's beta offsets, unless they were made for another sphere count."""
+        self.sphere_manager.load_beta_offsets_from_dir(
+            str(beta_offsets_directory(self.gender)), require_every_sphere=True
+        )
 
     def _on_theta_changed(self, theta):
         """Handle theta value changes from slider group"""
@@ -3054,7 +3086,7 @@ class MainWindow(QMainWindow):
             actor.GetProperty().SetOpacity(opacity)
         self.plotter.render()
 
-    def update_smplmodel(self, update_radius=True,update_pose=True):
+    def update_smplmodel(self, update_radius=True,update_pose=True, render=True):
         verts, joints, Rs, T = my_function_forward(self.smpl_model, self.beta, self.theta)
         rs_are_global = T is not None
         if Rs.shape[-1] == 4:
@@ -3074,20 +3106,16 @@ class MainWindow(QMainWindow):
             # Update skeleton in sphere manager
             self._update_skeleton(verts, joints, Rs, rs_are_global=rs_are_global, world_transforms=T)
 
-            # CSV blendshapes when loaded; otherwise FK + mesh-based radii.
-            if self.sphere_manager.has_beta_offsets_loaded():
-                self.sphere_manager.apply_beta_offsets(self.beta)
-                if update_pose:
-                    self.sphere_manager.update_sphere_positions()
-            else:
-                #measure_time(lambda:self.sphere_manager.update_sphere_positions(),label="update_sphere_positions")
-                self.sphere_manager.update_sphere_positions()
-                if update_radius:
-                    mesh_wrapped = pv.wrap(mesh)
-                    #self.sphere_manager.update_sphere_radius(mesh_wrapped)
+            # CSV blendshapes when loaded (a no-op unless the betas changed), then FK.
+            self.sphere_manager.apply_beta_offsets(self.beta, redraw=False)
+            self.sphere_manager.update_sphere_positions(redraw=render)
+            if update_radius:
+                mesh_wrapped = pv.wrap(mesh)
+                #self.sphere_manager.update_sphere_radius(mesh_wrapped)
 
-            self._refresh_heatmap_if_stale()
-            self.plotter.render()
+            if render:
+                self._refresh_heatmap_if_stale()
+                self.plotter.render()
 
     def _load_conversion_script(self, module_name: str):
         """Import one of the scripts/ JSON-text converters by file path."""
@@ -3156,8 +3184,27 @@ class MainWindow(QMainWindow):
             load_path, tmp_path = self._get_json_load_path_from_dialog("Load Topology")
             if not load_path:
                 return
-            self.sphere_manager.load_from_json(load_path)
-            self._post_load_refresh()
+            user_beta = self.beta
+            try:
+                # A file without bindings is bound where shown, against the betas 0 body.
+                self.beta = default_beta_tensor()
+                self._apply_current_beta()
+                self.sphere_manager.load_from_json(load_path)
+                self._post_load_refresh()
+                # Pose the spheres in the shape the file has; the offsets start from there.
+                self.beta = tc.tensor(self.sphere_manager.loaded_file_beta)
+                self.sphere_manager.rest_skeleton = None
+                self.update_smplmodel(render=False)
+                self._load_matching_beta_offsets()
+                if not self.sphere_manager.has_beta_offsets_loaded():
+                    self._report(
+                        "Load Topology",
+                        "Beta offsets not loaded: they are for another sphere count.\n"
+                        "The beta sliders will not reshape these spheres.",
+                    )
+            finally:
+                self.beta = user_beta
+                self._apply_current_beta()
         except Exception as e:
             QMessageBox.critical(self, "Load Topology", f"Failed to load file:\n{e}")
         finally:
@@ -3305,6 +3352,8 @@ class MainWindow(QMainWindow):
             return
 
         self.sphere_manager.load_beta_offsets_from_dir(str(data_dir))
+        if not np.array_equal(self.beta.numpy(), self.sphere_manager.applied_beta):
+            self._apply_current_beta()
         loaded = self.sphere_manager.offsets_pos  # Dict[int, ndarray]
         if loaded:
             indices = sorted(loaded.keys())

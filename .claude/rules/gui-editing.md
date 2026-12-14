@@ -17,14 +17,13 @@ Any code that adds, removes or changes spheres or connections must keep all of t
   - Append new spheres at the end; nothing then needs re-indexing.
   - Deleting sphere `i` (`_delete_sphere_at_index`) re-indexes every connection and remaps
     `_pre_uniform_radius_by_index`.
-  - It does **not** re-index the beta-offset arrays. That is a known bug, so don't copy the
-    pattern.
+  - It also drops the sphere's row from the beta-offset arrays.
 - Identify a connection by its **object**. Duplicates exist, so matching index tuples is
   ambiguous.
 - Sphere-index-keyed state that must stay aligned with `spheres`:
   - `_pre_uniform_radius_by_index`
   - `offsets_pos[k]`, `offsets_r[k]`
-  - `_beta_template_pos`, `_beta_template_r` (only when beta offsets are loaded)
+  - `_applied_offset_pos`, `_applied_offset_r` (only when beta offsets are loaded)
 - A triangle does not list its edges as separate cones; `SphereMesh.Prysmoid` draws and
   measures its rim (its three `edgeCapsuloids`).
 

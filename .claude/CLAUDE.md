@@ -121,8 +121,11 @@ Data:
     `data/template_male_1.2_starpose.txt` control) stays in `data/`, unused.
   - female (2026-12-11): startup template `data/template_female_control.txt`, offsets in
     `data/offsets_female` (66 rows each). `beta_offsets_directory(gender)` in `src/smpl_models.py`
-    picks the directory; Load Beta Offsets uses the current body model's, and a gender switch
-    reloads the new gender's when offsets were loaded.
+    picks the directory. The offsets load by themselves at startup, on a gender switch and on
+    Load Topology (the last only when the CSVs have one row per sphere).
+    - `apply_beta_offsets` adds only the change in betas, so manual edits survive the sliders,
+      and rebinds each moved sphere. The offsets are in the star pose: a beta change under
+      another pose goes through it (`MainWindow._apply_current_beta`), about 120 ms per tick.
     - Steps: `scripts/fit_template.py data/template_female_base.txt --obj
       SMFitting/examples/SMPL_female.obj --head-radius 0.047` gives the seed `data/template_female.txt`;
       `scripts/export_beta_objs.py` writes `SMFitting/examples/OBJ_female/female_base.obj` and
@@ -139,6 +142,8 @@ Data:
 - **GUI saves:** `data/save_DDMMYYYY_HHMM.json` plus a named `.txt`.
 - **JSON format (version 2):**
   `{"spheres": [{center, radius, parent_joint, rest_offset, secondary_joint, secondary_rest_offset, lbs_weight, rest_radius, nearest_vertex_index, locked}], "connections": [{"indices": [a, b(, c)]}]}`
+  - Optional top-level `"beta"` (10 numbers): the betas whose offsets the saved spheres carry, so
+    a load does not add them twice. The `.txt` cannot say it.
 
 Topology docs:
 - `TOPOLOGY_NOTES.md` has the results and how to reproduce them.

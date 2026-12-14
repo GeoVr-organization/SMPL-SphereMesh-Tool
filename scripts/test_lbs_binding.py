@@ -127,6 +127,7 @@ def main() -> int:
     window.theta_slider_group.setChecked(True)   # expand Theta Controls, as a user would
     app.processEvents()
     manager = window.sphere_manager
+    manager.clear_beta_offsets()  # FK alone: with offsets a beta change rebinds the spheres
     checkbox = window.theta_slider_group.lbs_binding_checkbox
     pose_rows = [window.theta_slider_group.random_pose_rows[row] for row in POSE_ROWS_USED]
     rest_theta = tc.zeros(72, dtype=tc.float64)

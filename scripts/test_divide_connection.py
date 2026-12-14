@@ -415,7 +415,7 @@ def main() -> int:
     beta_cone = next(tuple(c.sphere_indices) for c in manager.connections if len(c.sphere_indices) == 2)
     beta_sphere = divide_and_check(window, find_connection(manager, beta_cone), "cone with beta offsets", random_generator)
     check(
-        manager._beta_template_pos.shape[0] == manager.get_sphere_count()
+        manager._applied_offset_pos.shape[0] == manager.get_sphere_count()
         and all(rows.shape[0] == manager.get_sphere_count() for rows in manager.offsets_pos.values())
         and all(rows.shape[0] == manager.get_sphere_count() for rows in manager.offsets_r.values()),
         "beta arrays grew with the sphere list",
@@ -429,8 +429,7 @@ def main() -> int:
         "with beta applied the new sphere stays at the mean center and radius",
     )
     manager.apply_beta_offsets(np.array([0.0]))
-    manager.offsets_pos, manager.offsets_r = {}, {}
-    manager._beta_template_pos = manager._beta_template_r = None
+    manager.clear_beta_offsets()
 
     print("\nClip planes")
     window._add_clip_planes_axis("x")
