@@ -195,6 +195,8 @@ def main() -> int:
     window.show()
     app.processEvents()
     manager = window.sphere_manager
+    # The preview must show even with the spheremeshes hidden; the tool starts with them shown.
+    window.checkbox_show_spheremeshes.setChecked(False)
     random_generator = np.random.default_rng(11)
 
     with tempfile.TemporaryDirectory() as payload_directory:
@@ -277,7 +279,6 @@ def main() -> int:
     check(all(not c._spheremesh_visible for c in (new_triangle, mirror_triangle)),
           "new connections follow Show Spheremeshes (off)")
     check(manager.has_unsaved_changes, "marked unsaved")
-    check(window.divide_connection_button.isEnabled(), "Divide is enabled for the new triangle")
     check(window.info_panel.spheremesh_id_label.text() == "Triangle (0, 4, 2)", "InfoPanel names the triangle",
           window.info_panel.spheremesh_id_label.text())
     removed_connections = [connection for connection in old_connections if connection not in manager.connections]

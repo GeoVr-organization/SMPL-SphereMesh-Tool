@@ -9,8 +9,8 @@ from pathlib import Path
 import numpy as np
 import pyvista as pv
 import vtk
-from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QStackedLayout, QHBoxLayout, QSlider, QLabel, QPushButton, QCheckBox, QComboBox, QMenuBar, QMenu, QGroupBox, QDoubleSpinBox, QSpinBox, QFileDialog, QMessageBox, QDialog, QDialogButtonBox, QFormLayout, QScrollArea, QListWidget, QLineEdit, QPlainTextEdit, QButtonGroup
-from PyQt6.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QMainWindow, QWidget, QVBoxLayout, QStackedLayout, QHBoxLayout, QSlider, QLabel, QPushButton, QCheckBox, QComboBox, QMenuBar, QMenu, QGroupBox, QDoubleSpinBox, QSpinBox, QFileDialog, QMessageBox, QDialog, QDialogButtonBox, QFormLayout, QScrollArea, QListWidget, QLineEdit, QPlainTextEdit, QButtonGroup, QGridLayout
+from PyQt6.QtCore import QEvent, QObject, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QKeyEvent, QShortcut, QKeySequence
 from pyvistaqt import QtInteractor
 import torch as tc
@@ -18,6 +18,7 @@ import torch as tc
 from src.app_paths import data_file, resource_path, user_data_dir
 from src.sphere_fit import MAX_PROTRUSION_WEIGHT
 from src.sphere_manager import (
+    LBS_MAX_JOINTS,
     MIRROR_TWIN_TOLERANCE,
     ConnectionCandidate,
     SphereManager,
@@ -227,6 +228,11 @@ def default_beta_tensor() -> tc.Tensor:
     if len(DEFAULT_BETA) != 10:
         raise ValueError("DEFAULT_BETA must have length 10")
     return tc.tensor([float(x) for x in DEFAULT_BETA], dtype=tc.float64)
+
+
+def short_joint_label(joint_index: int) -> str:
+    """SMPL joint name with left_/right_ shortened to L/R, for narrow widgets: "L shoulder"."""
+    return JOINT_INDEX_TO_LABEL[joint_index].replace("left_", "L ").replace("right_", "R ")
 
 
 def default_theta_tensor() -> tc.Tensor:
@@ -1222,6 +1228,19 @@ class InfoPanel(QGroupBox):
         self.grow_click_callback = None  # set by MainWindow to pass mesh when Grow is clicked
         self.toggle_clip_planes_panel_callback = None  # set by MainWindow to show/hide clip planes panel
         self._setup_ui()
+
+    def sizeHint(self):
+        """The narrowest width the contents allow (404 px), at the height they need there.
+
+        The centre spinboxes alone ask for 476 px. The panel used to stay narrower only
+        because its layout kept a stale hint; showing or hiding the weight rows refreshes it
+        and widened the overlay by 130 px, past the right edge until the next window resize.
+        """
+        width = self.minimumSizeHint().width()
+        layout = self.layout()
+        if layout is not None and layout.hasHeightForWidth():
+            return QSize(width, layout.totalHeightForWidth(width))
+        return QSize(width, super().sizeHint().height())
     
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -1413,6 +1432,8 @@ class InfoPanel(QGroupBox):
         self.sphere1_lock_btn.clicked.connect(lambda: self._on_sphere_lock_clicked(0))
         sphere1_layout.addWidget(self.sphere1_lock_btn)
         self.sphere1_lock_btn.setEnabled(False)
+
+        self._setup_lbs_weight_editor(sphere1_layout)
 
         
 
@@ -1694,6 +1715,181 @@ class InfoPanel(QGroupBox):
         self.selected_sphere_label.setStyleSheet("font-size: 10pt; color: #333333;")
 
     
+    def _setup_lbs_weight_editor(self, sphere_layout):
+        """Add the LBS joint weight rows (joint, weight) with Apply and Auto under the selected sphere."""
+        self.lbs_weights_widget = QWidget()
+        weights_layout = QVBoxLayout(self.lbs_weights_widget)
+        weights_layout.setContentsMargins(0, 4, 0, 0)
+        weights_layout.setSpacing(3)
+        self.lbs_weights_status_label = QLabel()
+        self.lbs_weights_status_label.setWordWrap(True)
+        self.lbs_weights_status_label.setStyleSheet("font-size: 9pt; font-weight: normal;")
+        weights_layout.addWidget(self.lbs_weights_status_label)
+
+        # Two (joint, weight) pairs per row: LBS_MAX_JOINTS rows would make the overlay tall.
+        rows_layout = QGridLayout()
+        rows_layout.setHorizontalSpacing(4)
+        rows_layout.setVerticalSpacing(3)
+        self.lbs_weight_joint_combos = []
+        self.lbs_weight_edits = []
+        for row_index in range(LBS_MAX_JOINTS):
+            joint_combo = QComboBox()
+            joint_combo.addItem("-", -1)
+            for joint_index in range(len(JOINT_INDEX_TO_LABEL)):
+                joint_combo.addItem(f"{joint_index} {short_joint_label(joint_index)}", joint_index)
+            joint_combo.setStyleSheet("font-size: 9pt; font-weight: normal;")
+            # Fixed widths: two (joint, weight) pairs fit the overlay's 404 px; the combo's own
+            # size hint (158 px) would widen it by 130 px.
+            joint_combo.setFixedWidth(116)
+            weight_edit = QLineEdit()
+            weight_edit.setFixedWidth(46)
+            weight_edit.setStyleSheet("font-size: 9pt; font-weight: normal;")
+            weight_edit.setToolTip("Weight of this joint; Enter applies. The weights are normalised to sum 1.")
+            weight_edit.returnPressed.connect(self._on_apply_lbs_weights_clicked)
+            # "-" drops the row, so its weight goes with it.
+            joint_combo.currentIndexChanged.connect(
+                lambda _, combo=joint_combo, edit=weight_edit: edit.clear() if combo.currentData() == -1 else None
+            )
+            grid_row, grid_column = divmod(row_index, 2)
+            rows_layout.addWidget(joint_combo, grid_row, 2 * grid_column)
+            rows_layout.addWidget(weight_edit, grid_row, 2 * grid_column + 1)
+            self.lbs_weight_joint_combos.append(joint_combo)
+            self.lbs_weight_edits.append(weight_edit)
+        weights_layout.addLayout(rows_layout)
+
+        buttons_row = QHBoxLayout()
+        self.lbs_weights_apply_button = QPushButton("Apply")
+        self.lbs_weights_apply_button.setFixedSize(70, 28)
+        self.lbs_weights_apply_button.setToolTip(
+            "Use these joint weights for this sphere (and its twin with Mirror edits on). "
+            "The sphere keeps its rest position; only how it follows a pose changes."
+        )
+        self.lbs_weights_apply_button.clicked.connect(self._on_apply_lbs_weights_clicked)
+        self.lbs_weights_auto_button = QPushButton("Auto")
+        self.lbs_weights_auto_button.setFixedSize(70, 28)
+        self.lbs_weights_auto_button.setToolTip("Drop the hand-set weights: derive them from the skin again.")
+        self.lbs_weights_auto_button.clicked.connect(self._on_auto_lbs_weights_clicked)
+        for button, color, hover_color in (
+            (self.lbs_weights_apply_button, "#e67e22", "#d35400"),
+            (self.lbs_weights_auto_button, "#7f8c8d", "#6c7a7d"),
+        ):
+            button.setStyleSheet(f"""
+                QPushButton {{ background-color: {color}; color: white; border: none; border-radius: 4px; font-weight: bold; }}
+                QPushButton:hover {{ background-color: {hover_color}; }}
+                QPushButton:disabled {{ background-color: #cccccc; color: #888888; }}
+            """)
+            buttons_row.addWidget(button)
+        buttons_row.addStretch()
+        weights_layout.addLayout(buttons_row)
+        sphere_layout.addWidget(self.lbs_weights_widget)
+        # (sphere index, weights, hand-set, LBS on, locked, twin) last written into the fields; a refresh that would
+        # write the same leaves them alone, so a pose tick keeps what is being typed.
+        self._shown_lbs_weights_key = None
+        self.lbs_weights_widget.setVisible(False)
+
+    def _show_lbs_weights(self, sphere_index, locked):
+        """Fill the weight rows with sphere_index's LBS joint weights, strongest first."""
+        self.lbs_weights_widget.setVisible(True)
+        shown = self.sphere_manager.get_lbs_joint_weights_for_display(sphere_index)
+        editable = shown is not None and not locked
+        for widget in (*self.lbs_weight_joint_combos, *self.lbs_weight_edits,
+                       self.lbs_weights_apply_button, self.lbs_weights_auto_button):
+            widget.setEnabled(editable)
+        if shown is None:
+            self._shown_lbs_weights_key = None
+            self.lbs_weights_status_label.setStyleSheet("font-size: 9pt; font-weight: normal; color: #555555;")
+            self.lbs_weights_status_label.setText("Joint weights: none (sphere not bound to the skeleton)")
+            for joint_combo, weight_edit in zip(self.lbs_weight_joint_combos, self.lbs_weight_edits):
+                joint_combo.setCurrentIndex(0)
+                weight_edit.clear()
+            return
+        joint_weights, is_manual = shown
+        self.lbs_weights_auto_button.setEnabled(is_manual and not locked)
+        twin_index = self.sphere_manager.lbs_weight_twin_index(sphere_index)
+        key = (sphere_index, tuple(np.round(joint_weights, 6)), is_manual,
+               self.sphere_manager.lbs_binding_enabled, locked, twin_index)
+        if key == self._shown_lbs_weights_key:
+            return
+        self._shown_lbs_weights_key = key
+        source = "set by hand" if is_manual else "auto, from the skin"
+        if locked:
+            source += "; locked, unlock to edit"
+        elif twin_index is not None:
+            source += f"; Apply also sets twin #{twin_index}, left/right swapped"
+        if not self.sphere_manager.lbs_binding_enabled:
+            source += "; LBS binding is off, so poses ignore them"
+        self.lbs_weights_status_label.setStyleSheet("font-size: 9pt; font-weight: normal; color: #333333;")
+        self.lbs_weights_status_label.setText(f"Joint weights ({source}):")
+        strongest_joints = [int(joint) for joint in np.argsort(-joint_weights) if joint_weights[joint] > 0]
+        for row_index, (joint_combo, weight_edit) in enumerate(zip(self.lbs_weight_joint_combos, self.lbs_weight_edits)):
+            if row_index < len(strongest_joints):
+                joint = strongest_joints[row_index]
+                joint_combo.setCurrentIndex(joint_combo.findData(joint))
+                weight_edit.setText(self.locale().toString(float(joint_weights[joint]), "f", 3))
+            else:
+                joint_combo.setCurrentIndex(0)
+                weight_edit.clear()
+
+    def _report_lbs_weights_error(self, message):
+        """Show why typed weights were not applied, in the weights' status line."""
+        self.lbs_weights_status_label.setStyleSheet("font-size: 9pt; font-weight: normal; color: #c00000;")
+        self.lbs_weights_status_label.setText(f"Not applied: {message}")
+        # The fields keep the user's input, and refreshes leave it, until the weights change.
+
+    def _on_apply_lbs_weights_clicked(self):
+        """Read the (joint, weight) rows and give them to the selected sphere as hand-set weights."""
+        data = self.sphere_manager.get_selected_sphere_display_data() if getattr(self, "sphere_manager", None) else None
+        if data is None or data.get("sphere_index") is None:
+            return
+        weight_by_joint = {}
+        for row_number, (joint_combo, weight_edit) in enumerate(
+            zip(self.lbs_weight_joint_combos, self.lbs_weight_edits), start=1
+        ):
+            joint = joint_combo.currentData()
+            weight_text = weight_edit.text().strip()
+            if joint is None or joint < 0:
+                if weight_text:
+                    self._report_lbs_weights_error(f"row {row_number} has a weight but no joint")
+                    return
+                continue
+            if not weight_text:
+                self._report_lbs_weights_error(
+                    f"row {row_number}: type a weight for {short_joint_label(joint)} (0 drops it)"
+                )
+                return
+            try:
+                weight = float(weight_text.replace(",", "."))
+            except ValueError:
+                self._report_lbs_weights_error(f"'{weight_text}' is not a number")
+                return
+            weight_by_joint[joint] = weight_by_joint.get(joint, 0.0) + weight
+        try:
+            self.sphere_manager.set_manual_lbs_joint_weights(data["sphere_index"], weight_by_joint)
+        except ValueError as error:
+            self._report_lbs_weights_error(str(error))
+            return
+        self._after_lbs_weights_edit()
+
+    def _on_auto_lbs_weights_clicked(self):
+        """Give the selected sphere back to derived weights."""
+        data = self.sphere_manager.get_selected_sphere_display_data() if getattr(self, "sphere_manager", None) else None
+        if data is None or data.get("sphere_index") is None:
+            return
+        try:
+            self.sphere_manager.set_manual_lbs_joint_weights(data["sphere_index"], None)
+        except ValueError as error:
+            self._report_lbs_weights_error(str(error))
+            return
+        self._after_lbs_weights_edit()
+
+    def _after_lbs_weights_edit(self):
+        """Show the stored weights, draw, and hand the keyboard back so Q/E step spheres again."""
+        self._shown_lbs_weights_key = None
+        self.update_selected_info()
+        self.sphere_manager.plotter.render()
+        if self.sphere_manager.refocus_callback is not None:
+            self.sphere_manager.refocus_callback()
+
     def update_selected_info(self):
         """Update the selected sphere information"""
         if not hasattr(self, 'sphere_manager') or self.sphere_manager is None:
@@ -1701,6 +1897,9 @@ class InfoPanel(QGroupBox):
 
         data = self.sphere_manager.get_selected_sphere_display_data()
         if data is not None and data.get("connection") is not None:
+            # Joint weights are shown for a single sphere only, to keep the overlay short.
+            self.lbs_weights_widget.setVisible(False)
+            self._shown_lbs_weights_key = None
             self._show_connection_info(data)
             self.adjustSize()
             return
@@ -1748,7 +1947,10 @@ class InfoPanel(QGroupBox):
             self.sphere3_radius.setEnabled(False)
             locked_per_sphere = data.get("locked_per_sphere", [False, False, False])
             self.update_lock_buttons(locked_per_sphere, 1)
+            self._show_lbs_weights(gidx, bool(locked_per_sphere[0]))
         else:
+            self.lbs_weights_widget.setVisible(False)
+            self._shown_lbs_weights_key = None
             self.spheremesh_id_label.setText("Spheremesh: None")
             self.selected_sphere_label.setText("Selected: None")
             self.connections_text.clear()
@@ -2061,6 +2263,26 @@ class MainWindow(QMainWindow):
         import_spheres_only_action = file_menu.addAction("Import SphereMesh (no connections)…")
         import_spheres_only_action.triggered.connect(self.import_spheres_only_from_file)
 
+        # External OBJ meshes, shown as reference geometry next to the SMPL body.
+        self._imported_mesh_actors = []
+        self.import_menu = file_menu.addMenu("Import")
+        self.import_menu.setToolTipsVisible(True)
+        self.import_obj_action = self.import_menu.addAction("Import OBJ…")
+        self.import_obj_action.setToolTip(
+            "Load an external .obj mesh into the scene as reference geometry. "
+            "Scale and color are chosen on import; opacity follows the Model Opacity slider."
+        )
+        self.import_obj_action.triggered.connect(self.import_obj_clicked)
+        self.clear_imported_action = self.import_menu.addAction("Clear Imported Meshes")
+        self.clear_imported_action.setEnabled(False)
+        self.clear_imported_action.triggered.connect(self.clear_imported_meshes_clicked)
+
+        self.export_menu = file_menu.addMenu("Export")
+        self.export_fbx_action = self.export_menu.addAction("Export FBX…")
+        self.export_fbx_action.triggered.connect(self.export_smpl_fbx)
+        self.export_obj_action = self.export_menu.addAction("Export OBJ…")
+        self.export_obj_action.triggered.connect(self.export_smpl_obj)
+
         edit_menu = menubar.addMenu("Edit")
         edit_menu.addAction("Undo")
         edit_menu.addAction("Redo")
@@ -2072,6 +2294,10 @@ class MainWindow(QMainWindow):
         self.triple_view_action.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         self.triple_view_action.setAutoRepeat(False)
         self.triple_view_action.toggled.connect(self._on_triple_view_toggled)
+        self.show_imported_action = view_menu.addAction("Show Imported Meshes")
+        self.show_imported_action.setCheckable(True)
+        self.show_imported_action.setChecked(True)
+        self.show_imported_action.toggled.connect(self.toggle_imported_meshes)
 
         # Create the main frame
         self.central_widget = QWidget()
@@ -2098,7 +2324,7 @@ class MainWindow(QMainWindow):
         
         # Checkbox to render/destroy spheremeshes
         self.checkbox_show_spheremeshes = QCheckBox("Show Spheremeshes")
-        self.checkbox_show_spheremeshes.setChecked(False)
+        self.checkbox_show_spheremeshes.setChecked(True)
         self.checkbox_show_spheremeshes.stateChanged.connect(self.toggle_spheremeshes)
 
         # Checkbox to show per-vertex heatmap on SMPL mesh (with legend)
@@ -2143,21 +2369,21 @@ class MainWindow(QMainWindow):
         self.inflate_slider.valueChanged.connect(self._on_inflate_value_changed)
         
         # Opacity slider for spheremeshes
-        self.opacity_label = QLabel("Spheremesh Opacity: 0.50")
+        self.opacity_label = QLabel("Spheremesh Opacity: 1.00")
         self.opacity_label.setStyleSheet("color: black;")
         self.opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.opacity_slider.setMinimum(1)
         self.opacity_slider.setMaximum(100)
-        self.opacity_slider.setValue(50)
+        self.opacity_slider.setValue(100)
         self.opacity_slider.valueChanged.connect(self._on_opacity_changed)
         
         # Opacity slider for model
-        self.model_opacity_label = QLabel("Model Opacity: 0.90")
+        self.model_opacity_label = QLabel("Model Opacity: 1.00")
         self.model_opacity_label.setStyleSheet("color: black;")
         self.model_opacity_slider = QSlider(Qt.Orientation.Horizontal)
         self.model_opacity_slider.setMinimum(1)
         self.model_opacity_slider.setMaximum(100)
-        self.model_opacity_slider.setValue(90)
+        self.model_opacity_slider.setValue(100)
         self.model_opacity_slider.valueChanged.connect(self._on_model_opacity_changed)
         
         self.ui_layout.addWidget(self.checkbox_show_model)
@@ -2190,31 +2416,6 @@ class MainWindow(QMainWindow):
         self.remove_connection_button = QPushButton("Remove Connection…")
         self.remove_connection_button.clicked.connect(self.remove_connection_clicked)
         self.ui_layout.addWidget(self.remove_connection_button)
-
-        self.divide_connection_button = QPushButton("Divide (D)")
-        self.divide_connection_button.setToolTip(
-            "Split the selected cone at its midpoint, or the selected triangle at its centroid, "
-            "with a new sphere of the mean radius. Triangles sharing a divided cone's edge are "
-            "split too.\nClick a cone or triangle in the 3D view to select it; Shift+click "
-            "reaches the ones hidden behind spheres."
-        )
-        self.divide_connection_button.clicked.connect(self.divide_connection_clicked)
-        self.divide_connection_button.setEnabled(False)
-        self.ui_layout.addWidget(self.divide_connection_button)
-
-        self.selected_to_joint_button = QPushButton("Selected → closest joint")
-        self.selected_to_joint_button.setToolTip(
-            "Move the currently selected sphere to the nearest SMPL joint (same pose as the body)"
-        )
-        self.selected_to_joint_button.setStyleSheet("""
-            QPushButton { background-color: #9b59b6; color: white; border: none; border-radius: 4px;
-                font-weight: bold; padding: 6px; }
-            QPushButton:hover { background-color: #8e44ad; }
-            QPushButton:disabled { background-color: #cccccc; color: #888888; }
-        """)
-        self.selected_to_joint_button.clicked.connect(self.move_selected_to_closest_joint_clicked)
-        self.selected_to_joint_button.setEnabled(False)
-        self.ui_layout.addWidget(self.selected_to_joint_button)
 
         self.reassign_parents_button = QPushButton("Reassign all parents")
         self.reassign_parents_button.setToolTip(
@@ -2253,13 +2454,6 @@ class MainWindow(QMainWindow):
         self.class_colors_button.clicked.connect(self.class_colors_clicked)
         self.ui_layout.addWidget(self.class_colors_button)
 
-        self.reset_colors_button = QPushButton("Reset Colors")
-        self.reset_colors_button.setToolTip(
-            "Restore the default sphere and spheremesh colors."
-        )
-        self.reset_colors_button.clicked.connect(self.reset_colors_clicked)
-        self.ui_layout.addWidget(self.reset_colors_button)
-
         self.check_symmetry_button = QPushButton("Check X Symmetry")
         self.check_symmetry_button.setToolTip(
             "Validate mirrored sphere pairs across X axis (center, radius, and mirrored connections)."
@@ -2279,54 +2473,6 @@ class MainWindow(QMainWindow):
         self.save_button = QPushButton("Save")
         self.save_button.clicked.connect(self.save_file)
         self.ui_layout.addWidget(self.save_button)
-
-        # Add Export FBX button
-        self.export_fbx_button = QPushButton("Export FBX")
-        self.export_fbx_button.clicked.connect(self.export_smpl_fbx)
-        self.ui_layout.addWidget(self.export_fbx_button)
-
-        # Add Export OBJ button
-        self.export_obj_button = QPushButton("Export OBJ")
-        self.export_obj_button.clicked.connect(self.export_smpl_obj)
-        self.ui_layout.addWidget(self.export_obj_button)
-
-        # Import external OBJ meshes as reference geometry next to the SMPL body.
-        self._imported_mesh_actors = []
-
-        self.import_obj_button = QPushButton("Import OBJ…")
-        self.import_obj_button.setToolTip(
-            "Load an external .obj mesh into the scene as reference geometry. "
-            "Scale and color are chosen on import; opacity follows the Model Opacity slider."
-        )
-        self.import_obj_button.clicked.connect(self.import_obj_clicked)
-        self.ui_layout.addWidget(self.import_obj_button)
-
-        self.checkbox_show_imported = QCheckBox("Show imported meshes")
-        self.checkbox_show_imported.setChecked(True)
-        self.checkbox_show_imported.stateChanged.connect(self.toggle_imported_meshes)
-        self.ui_layout.addWidget(self.checkbox_show_imported)
-
-        self.clear_imported_button = QPushButton("Clear Imported Meshes")
-        self.clear_imported_button.setStyleSheet("""
-            QPushButton {
-                background-color: #ff6b6b;
-                color: white;
-                border: none;
-                border-radius: 4px;
-                font-weight: bold;
-                padding: 6px;
-            }
-            QPushButton:hover {
-                background-color: #ff5252;
-            }
-            QPushButton:disabled {
-                background-color: #cccccc;
-                color: #888888;
-            }
-        """)
-        self.clear_imported_button.clicked.connect(self.clear_imported_meshes_clicked)
-        self.clear_imported_button.setEnabled(False)
-        self.ui_layout.addWidget(self.clear_imported_button)
 
         # Load beta offset CSVs (beta*.csv) from fixed offsets directory.
         self.load_beta_offsets_button = QPushButton("Load Beta Offsets")
@@ -2418,8 +2564,6 @@ class MainWindow(QMainWindow):
 
         def _on_sphere_manager_ui_refresh():
             self.info_panel.update_selected_info()
-            self._sync_selected_to_joint_toolbar()
-            self._sync_divide_controls()
             self._refresh_heatmap_if_stale()
 
         # Initialize sphere manager with callback
@@ -2436,6 +2580,8 @@ class MainWindow(QMainWindow):
         self.checkbox_uniform_radius_preview.stateChanged.connect(self.toggle_uniform_radius_preview)
         self.checkbox_mirror_edits.stateChanged.connect(self.toggle_mirror_edits)
         self.sphere_manager.set_mirror_edits_enabled(self.checkbox_mirror_edits.isChecked())
+        self.sphere_manager.set_spheremesh_visibility(self.checkbox_show_spheremeshes.isChecked())
+        self.sphere_manager.set_spheremesh_opacity(self.opacity_slider.value() / 100.0)
         self.sphere_manager.set_lbs_binding_enabled(
             self.theta_slider_group.lbs_binding_checkbox.isChecked()
         )
@@ -2474,7 +2620,7 @@ class MainWindow(QMainWindow):
         mesh = pv.PolyData(verts_np, faces_pv)
         
         self.mesh_actor = self.plotter.add_mesh(mesh, show_edges=False, color='lightgray')
-        self.mesh_actor.GetProperty().SetOpacity(0.90)
+        self.mesh_actor.GetProperty().SetOpacity(self.model_opacity_slider.value() / 100.0)
         self.heatmap_scalar_bar_actor = None  # legend in top left when show heatmap is on
         self._skeleton_bone_actors = []
         self._skeleton_joint_actors = []
@@ -2660,7 +2806,7 @@ class MainWindow(QMainWindow):
         self._apply_clip_planes_to_all_actors()
         if hasattr(self, 'clip_planes_panel'):
             self.clip_planes_panel.set_axis_active(axis, pos_lo, pos_hi, lo, hi)
-        self.adjustSize()
+            self._fit_clip_planes_panel()
 
     def _set_clip_plane_depth(self, axis, plane_index, value):
         """Set the position (depth) of one clip plane and update the visible plane mesh."""
@@ -2697,8 +2843,8 @@ class MainWindow(QMainWindow):
         self._clip_plane_actors.clear()
         if hasattr(self, 'clip_planes_panel'):
             self.clip_planes_panel.set_all_axes_inactive()
+            self._fit_clip_planes_panel()
         self._apply_clip_planes_to_all_actors()
-        self.adjustSize()
     
     def _position_info_panel(self, event, container):
         """Position the info panel in the top-right corner"""
@@ -2713,6 +2859,14 @@ class MainWindow(QMainWindow):
         margin = 10
         self.clip_planes_panel.move(container.width() - self.clip_planes_panel.width() - margin, container.height() - self.clip_planes_panel.height() - margin)
         self.clip_planes_panel.raise_()
+
+    def _fit_clip_planes_panel(self):
+        """Size the clip planes panel to the rows it shows and put it back in its corner.
+
+        Only the panel: adjustSize() on the window un-maximizes it and shrinks it.
+        """
+        self.clip_planes_panel.adjustSize()
+        self._position_clip_planes_panel(self.clip_planes_panel.parentWidget())
 
     def _toggle_clip_planes_panel_visibility(self):
         """Toggle Clip Planes panel visibility. Returns True if panel is now visible."""
@@ -3475,18 +3629,17 @@ class MainWindow(QMainWindow):
             name=f"imported_obj_{len(self._imported_mesh_actors)}_{Path(path).stem}",
             reset_camera=False,
         )
-        actor.SetVisibility(self.checkbox_show_imported.isChecked())
+        actor.SetVisibility(self.show_imported_action.isChecked())
         self._imported_mesh_actors.append(actor)
-        self.clear_imported_button.setEnabled(True)
+        self.clear_imported_action.setEnabled(True)
 
         # A newly added actor must honour clip planes that are already active.
         if self._clip_planes_vtk:
             self._apply_clip_planes_to_all_actors()
         self.plotter.render()
 
-    def toggle_imported_meshes(self, state):
+    def toggle_imported_meshes(self, visible: bool):
         """Toggle visibility of every OBJ brought in through the import dialog."""
-        visible = state == Qt.CheckState.Checked.value
         for actor in self._imported_mesh_actors:
             actor.SetVisibility(visible)
         self.plotter.render()
@@ -3507,36 +3660,16 @@ class MainWindow(QMainWindow):
         for actor in self._imported_mesh_actors:
             self.plotter.remove_actor(actor, reset_camera=False)
         self._imported_mesh_actors.clear()
-        self.clear_imported_button.setEnabled(False)
+        self.clear_imported_action.setEnabled(False)
         self.plotter.render()
 
     def add_sphere_clicked(self):
         if self.sphere_manager:
             self.sphere_manager.add_sphere()
             # The full refresh, not just the InfoPanel: a sphere in no connection counts in
-            # the heatmap's distances, and the toolbars follow the new selection.
+            # the heatmap's distances.
             self.sphere_manager.update_sphere_information_callback()
             self.plotter.render()
-
-    def _sync_selected_to_joint_toolbar(self):
-        if not hasattr(self, "selected_to_joint_button"):
-            return
-        sm = self.sphere_manager
-        ok = (
-            sm is not None
-            and sm.get_sphere_count() > 0
-            and sm.get_selected_sphere_index() is not None
-        )
-        self.selected_to_joint_button.setEnabled(ok)
-
-    def move_selected_to_closest_joint_clicked(self):
-        """Toolbar: snap selected sphere center to closest SMPL joint (current pose)."""
-        if not self.sphere_manager:
-            return
-        data = self.sphere_manager.get_selected_sphere_display_data()
-        if not data or data["selected_local_index"] is None:
-            return  # nothing, or a cone/triangle, is selected
-        self._move_sphere_to_closest_joint(data["selected_local_index"])
 
     def reassign_all_parent_joints_clicked(self):
         """Toolbar: recompute parent joints/rest offsets for all spheres."""
@@ -3559,13 +3692,6 @@ class MainWindow(QMainWindow):
         if not self.sphere_manager:
             return
         self.sphere_manager.apply_class_colors()
-        self.plotter.render()
-
-    def reset_colors_clicked(self):
-        """Toolbar: restore the default sphere/spheremesh colors."""
-        if not self.sphere_manager:
-            return
-        self.sphere_manager.reset_colors()
         self.plotter.render()
 
     def check_x_symmetry_clicked(self):
@@ -3771,18 +3897,8 @@ class MainWindow(QMainWindow):
         self.info_panel.update_selected_info()
         self.plotter.render()
 
-    def _sync_divide_controls(self):
-        """Enable Divide only while a cone/triangle is selected (the InfoPanel shows which)."""
-        if not hasattr(self, "divide_connection_button"):
-            return
-        has_selected_connection = (
-            self.sphere_manager is not None
-            and self.sphere_manager.get_selected_connection() is not None
-        )
-        self.divide_connection_button.setEnabled(has_selected_connection)
-
     def divide_connection_clicked(self):
-        """Toolbar/D: split the picked cone or triangle with a new sphere."""
+        """D key: split the picked cone or triangle with a new sphere."""
         if not self.sphere_manager:
             return
         selected_connection = self.sphere_manager.get_selected_connection()

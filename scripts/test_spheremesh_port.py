@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from src.managed_sphere import SPHERE_WIDGET_PHI_RESOLUTION, SPHERE_WIDGET_THETA_RESOLUTION  # noqa: E402
-from src.smpl_models import MALE, load_smpl_model  # noqa: E402
+from src.smpl_models import MALE, load_smpl_model, startup_spheremesh_template_path  # noqa: E402
 from src.sphere_connection import SPHEREMESH_NUM_PHI, SPHEREMESH_NUM_THETA  # noqa: E402
 from src.sphere_mesh import SphereMesh  # noqa: E402
 from src.topology.bumpers import prysmoid_distances, round_cone_distances  # noqa: E402
@@ -172,6 +172,10 @@ def main() -> int:
     print(f"Loaded {manager.get_sphere_count()} spheres, {len(manager.connections)} connections")
 
     print("\nClip planes reach actors created after them")
+    # The tool starts with the spheremeshes shown: load again with them hidden.
+    window.checkbox_show_spheremeshes.setChecked(False)
+    window._load_spheremesh_file(startup_spheremesh_template_path(MALE))
+    manager.update_sphere_positions()
     check(all(not c._actors for c in manager.connections), "spheremesh actors are created lazily",
           f"{sum(bool(c._actors) for c in manager.connections)} built before Show Spheremeshes")
     window._add_clip_planes_axis("x")
@@ -187,7 +191,6 @@ def main() -> int:
           "Add Connection: connector and spheremesh clipped")
     manager.delete_connection(added)
     window._reset_clip_planes()
-    window.resize(1400, 900)  # the clip-plane panel calls adjustSize()
     app.processEvents()
 
     print("\nThe look")

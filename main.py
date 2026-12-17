@@ -126,7 +126,7 @@ def main() -> int:
 
     report_progress("Building the window and the sphere template...")
     window = MainWindow(smpl_model, startup_gender)
-    window.show()
+    window.showMaximized()
     splash.finish(window)
     report_progress("Ready.")
     return app.exec()

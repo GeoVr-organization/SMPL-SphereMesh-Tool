@@ -21,8 +21,9 @@ when matching files are touched. Agents for recurring jobs live in `.claude/agen
 | Run the app | `uv run python main.py` |
 | Packaging self-test | `uv run python main.py --selftest` |
 | Windows build | `uv run python build_exe.py` (see README) |
-| GUI tests (headless, real `MainWindow`) | `uv run python scripts/test_spheremesh_port.py`, `scripts/test_divide_connection.py`, `scripts/test_color_schemes.py`, `scripts/test_fit_spheres_ui.py`, `scripts/test_random_pose_shape.py`, `scripts/test_lbs_binding.py`, `scripts/test_star_pose_startup.py`, `scripts/test_ctrl_select_connection.py`, `scripts/test_delete_connection.py`, `scripts/test_sphere_click_picking.py`, `scripts/test_triple_view.py` |
+| GUI tests (headless, real `MainWindow`) | `uv run python scripts/test_spheremesh_port.py`, `scripts/test_divide_connection.py`, `scripts/test_color_schemes.py`, `scripts/test_fit_spheres_ui.py`, `scripts/test_random_pose_shape.py`, `scripts/test_lbs_binding.py`, `scripts/test_star_pose_startup.py`, `scripts/test_ctrl_select_connection.py`, `scripts/test_delete_connection.py`, `scripts/test_sphere_click_picking.py`, `scripts/test_triple_view.py`, `scripts/test_lbs_weight_editing.py`, `scripts/test_left_panel.py` |
 | Rigid vs LBS binding against the posed body | `uv run python scripts/compare_binding_modes.py [--json out.json]` |
+| Fit a template over many poses | `uv run python scripts/fit_multipose.py <star.txt> <tpose.txt>`; test `scripts/test_fit_multipose.py` |
 | SphereMesh class test | `scripts/test_sphere_mesh.py` |
 | Fitter tests | `scripts/test_sphere_fit.py`, `scripts/test_sphere_fit_inflation.py` |
 | Topology tests | `scripts/test_topology_{bumpers,sdf_torch,sections,validate,roundtrip,fit}.py` |
@@ -36,10 +37,14 @@ About the tests:
 - The GUI ones open real windows for a few seconds.
 - Set `PYTHONDONTWRITEBYTECODE=1` for throwaway runs.
 - The **test-runner** agent runs them and returns only the verdict.
-- On the 1.3 startup template two tests fail; both pass on 1.2, so they depend on the
-  startup template. Not investigated (2026-11-13).
-  - `test_divide_connection`: 1 check, FK at the rest pose is off by 0.045 mm.
-  - `test_ctrl_select_connection`: 4 checks on the Ctrl+click modal and cone (7, 9).
+- Known failures (measured 2026-12-15), none investigated:
+  - `test_divide_connection`: 1 check, FK at the rest pose is off by 1.18e-6 m (0.045 mm on
+    2026-11-13). It passed on template 1.2. `test_ctrl_select_connection` failed 4 checks on
+    1.3 then; it passes now.
+  - `test_topology_roundtrip` does not import: `src/topology/anatomy.py` (and
+    `scripts/build_topology.py`) hold committed merge-conflict markers (`<<<<<<< Updated
+    upstream`).
+  - `test_sphere_mesh` needs `data/template_male_1.0.json`, deleted in commit 2b9dd46.
 
 ## Code map
 
@@ -144,6 +149,8 @@ Data:
   `{"spheres": [{center, radius, parent_joint, rest_offset, secondary_joint, secondary_rest_offset, lbs_weight, rest_radius, nearest_vertex_index, locked}], "connections": [{"indices": [a, b(, c)]}]}`
   - Optional top-level `"beta"` (10 numbers): the betas whose offsets the saved spheres carry, so
     a load does not add them twice. The `.txt` cannot say it.
+  - Optional per-sphere `"lbs_joint_weights"` (`{"joint": weight}`), written only for spheres
+    with hand-set LBS weights. The `.txt` cannot carry them, and the engine derives its own.
 
 Topology docs:
 - `TOPOLOGY_NOTES.md` has the results and how to reproduce them.
@@ -166,9 +173,10 @@ Topology docs:
   - LBS: `center = Σ w_k (R_k c_rest + t_k)` over up to 4 joints, built from SMPL's FK
     transforms (`Skeleton.world_transforms`). The FK joints differ from the regressed `J` by
     up to 4.6 mm once posed, so a one-joint LBS sphere is not the rigid one.
-  - The weights live on the sphere (`ManagedSphere.lbs_joint_weights`) and are never saved.
-    They are derived from the 20 nearest rest vertices and re-derived on rebinding and on
-    every beta change.
+  - The weights live on the sphere (`ManagedSphere.lbs_joint_weights`). They are derived from
+    the 20 nearest rest vertices and re-derived on rebinding and on every beta change, and are
+    never saved. Hand-set ones (InfoPanel, see the feature log) are the exception: nothing
+    re-derives them, and the JSON keeps them.
   - `secondary_joint` and `lbs_weight` are stored, but neither mode uses them; the old blend
     is commented out.
   - Dragging a sphere does not update `rest_offset`. The next pose change snaps it back
@@ -212,15 +220,17 @@ Topology docs:
 
 - **Divide (2026-10):**
   - What it does: click a cone or triangle in the 3D view (Shift+click reaches through
-    spheres; it was Ctrl+click until 2026-11), then press Divide or the D key. It adds a sphere at the midpoint or centroid
+    spheres; it was Ctrl+click until 2026-11), then press the D key (its button left the panel in
+    2026-12). It adds a sphere at the midpoint or centroid
     with the mean radius, splits the triangles that share a divided cone's edge, and binds
     the new sphere to one of its endpoints' joints.
   - Where to see it: the InfoPanel shows the selected connection's spheres, one box each.
   - Code: `SphereManager.divide_connection`, `MainWindow._install_connection_picking`.
   - Test: `scripts/test_divide_connection.py`.
 - **Color schemes (2026-10):**
-  - What it does: the Random Colors, Class Colors and Reset Colors buttons set
-    `SphereManager.color_scheme` ("random", "class" or "default"). Class Colors paints
+  - What it does: the Random Colors and Class Colors buttons set
+    `SphereManager.color_scheme` ("random" or "class"). "default" (light blue / gray) has had
+    no button since 2026-12; only `SphereManager.reset_colors()` sets it. Class Colors paints
     spheres red `#ee380a`, capsuloids blue `#2f76b9` and prysmoids violet `#9545d6`
     (SMFitting's `primitiveColors`), and is the scheme the tool starts in.
   - New spheres and connections (Add, Divide, load) follow the active scheme.
@@ -401,3 +411,76 @@ Topology docs:
     run with `-X faulthandler` or call the method directly to see it.
   - Code: `src/triple_view.py`, `MainWindow._on_triple_view_toggled`.
   - Test: `scripts/test_triple_view.py`.
+- **Hand-set LBS weights (2026-12-15):**
+  - What it does: with one sphere selected, the InfoPanel's "Selected sphere" box shows its LBS
+    joint weights, strongest first, as 4 (joint, weight) rows. Apply (or Enter in a weight field)
+    makes them the sphere's, normalised to sum 1; Auto derives them from the skin again. Commas
+    are read as decimal points. Bad input (a weight without a joint or the reverse included) is
+    refused in the status line and stays in the fields. Picking "-" for a joint clears its weight.
+    - Only the edited sphere and its twin are posed again, so a sphere dragged elsewhere and
+      not yet rebound stays where it was left.
+    - A locked sphere cannot be edited (rows disabled, the manager raises); a locked twin is
+      left alone.
+    - The rest centre stays: only how the sphere follows a pose changes, so at θ = 0 nothing
+      moves. With LBS binding off poses ignore the weights, and the status line says so.
+    - Hand-set weights survive pose and beta changes, Reassign all parents and posed centre
+      edits (`_rest_offset_from_posed_center` solves with them and never re-derives). The guard
+      is in `ManagedSphere.set_lbs_joint_weights`, which ignores derived weights while the
+      `lbs_joint_weights_manual` flag is set.
+    - The JSON save keeps them (optional `lbs_joint_weights`, see Data); the `.txt` cannot,
+      so the simulator does not get them.
+    - With Mirror edits on, the twin gets them with left and right joints swapped
+      (`MIRRORED_SMPL_JOINT`), and the status line names it. The twin is found by rest centres
+      (`_mirror_twin_at_rest`, `lbs_weight_twin_index`): under an asymmetric pose, shown centres
+      are no mirror images. Measured under CSV pose 5: 44 of 74 spheres show "Twin: None" in the
+      InfoPanel, whose label still uses shown centres. Tolerance is 20 mm; in template 1.3 the
+      shoulder pair 4/31 is already 11.4 mm off mirror at rest. A midline sphere is its own twin.
+  - The InfoPanel keeps its width (404 px) with the rows: `InfoPanel.sizeHint` returns the
+    minimum width. The centre spinboxes alone ask for 476 px; the panel used to stay narrow only
+    through a stale layout hint, which showing or hiding the rows refreshed.
+  - The rows are hidden while a connection is selected, and disabled for an unbound sphere.
+  - Code: `SphereManager.get_lbs_joint_weights_for_display`, `set_manual_lbs_joint_weights`,
+    `lbs_weight_twin_index`, `_mirror_twin_at_rest`; `InfoPanel._setup_lbs_weight_editor`,
+    `_show_lbs_weights`, `_on_apply_lbs_weights_clicked`, `_on_auto_lbs_weights_clicked`,
+    `sizeHint`.
+  - Test: `scripts/test_lbs_weight_editing.py`.
+- **Left panel defaults and menus (2026-12-15):**
+  - What it does: the tool starts with Show Spheremeshes on and both opacities at 100%. The
+    Divide, Selected → closest joint and Reset Colors buttons are gone from the panel. The D key
+    still divides, and the InfoPanel's To joint does what Selected → closest joint did.
+  - Moved from the panel to the menus: File > Import (Import OBJ…, Clear Imported Meshes),
+    File > Export (Export FBX…, Export OBJ…) and View > Show Imported Meshes. They are
+    `QAction`s on `MainWindow` (`import_obj_action`, `show_imported_action`, ...).
+  - `main.py` opens the window maximized (`showMaximized`, not full screen). `MainWindow` itself
+    keeps its 1000 x 600 size, so tests and headless scripts are unaffected. Adding or resetting
+    clip planes used to shrink the window; now only their panel resizes.
+  - The controls hold the defaults: `MainWindow.__init__` copies the checkbox and the sliders to
+    the manager and the body actor before the template loads. A bare `SphereManager` still starts
+    with the spheremeshes hidden at opacity 0.5.
+  - Test: `scripts/test_left_panel.py`.
+- **Multi-pose template (2026-12-16):**
+  - What it does: `scripts/fit_multipose.py` moves every centre and radius of `data/template.txt`
+    (same 76 spheres and connections) to lower the error over 102 poses and their mirror images
+    (`data/multipose_fit_poses.csv`: frames of the user's animations, root, wrists and hands at 0).
+    It is **not** the startup template, and no beta fit was made from it.
+    - `data/template_male_multipose.txt`: star pose, for the tool.
+    - `data/template_male_multipose_tpose.txt`: T-pose, for the simulator.
+  - Rules: protrusions count 4 times a gap squared; hands, feet (ankles included) and head only
+    count what sticks out; spheres 13 and 53 (head) are pinned, because the simulator aligns by
+    s13; LBS weights are re-derived at every step, with their slope in the Jacobian.
+  - No sphere may sit where its parent joint is a toss-up (`binding_margins`, 2 mm). Ties fill
+    whole wedges around a joint; s54 and s55 landed in one, and the two bindings put s54 up to
+    20 mm apart.
+  - Measured, visible skin without head, hands and feet, startup template -> multi-pose:
+    - 488 frames of all 38 motions: area more than 10 mm out 2.05% -> 0.17%, more than 5 mm
+      8.21% -> 1.39%, mean gap 2.0 -> 2.6 mm. Less sticks out in every one of the 488.
+    - Control fit without 6 motions, measured on them: more than 10 mm out 2.50% -> 0.35%.
+    - T-pose: rms 4.14 -> 4.35 mm, mean gap 1.98 -> 3.02 mm.
+    - With `data/offsets` on top, the user's 10 male shapes: more than 10 mm out 3.56% -> 1.13%;
+      M01 stays at 5.9%.
+  - The user's 10 male shapes in T-pose, for the simulator: `data/male_multipose_shapes/ShapeN/SM_shapeN.txt`
+    (N = 0 is M01), written by `uv run python scripts/bulk_spheremesh.py <betas_male.txt> <output>
+    --template data/template_male_multipose.txt`. Without `--template` the script starts from the
+    startup template; on 2026-12-16 that gave the simulator's own 10 files, byte for byte.
+  - Known limit: with the arms down the front shoulder spheres (s1, s74, s75) still stick out
+    7-10 mm. A left/right symmetric fit is clearly worse, because the SMPL male is not symmetric.

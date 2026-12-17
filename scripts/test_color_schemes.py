@@ -130,8 +130,8 @@ def main() -> int:
     check(manager.color_scheme == "class", "starts on the class scheme")
     check_class_colors(manager, "at startup")
 
-    print("\nReset Colors from startup")
-    window.reset_colors_clicked()
+    print("\nDefault colors from startup")
+    manager.reset_colors()
     check(manager.color_scheme == "default", "scheme switched to default")
     check(
         all(same_color(sphere_color(s), manager.normal_color) for s in plain_spheres(manager)),
@@ -208,8 +208,8 @@ def main() -> int:
     random_sphere_index = manager.add_sphere([0.0, 0.3, 0.7], 0.05)
     check(manager.spheres[random_sphere_index].get_random_color() is not None, "a new sphere gets one too")
 
-    print("\nReset Colors")
-    window.reset_colors_clicked()
+    print("\nDefault colors")
+    manager.reset_colors()
     check(manager.color_scheme == "default", "scheme back to default")
     check(
         all(sphere.get_random_color() is None for sphere in manager.spheres)

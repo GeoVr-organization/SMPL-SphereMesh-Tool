@@ -93,7 +93,6 @@ def delete_selected_connection_and_check(window, app, connection, label: str) ->
     )
     check(info_panel.spheremesh_id_label.text() == "Spheremesh: None", f"{label}: InfoPanel reset")
     check(not info_panel.delete_button.isEnabled(), f"{label}: Delete disabled again")
-    check(not window.divide_connection_button.isEnabled(), f"{label}: Divide disabled again")
     check(manager.has_unsaved_changes, f"{label}: marked unsaved")
 
 

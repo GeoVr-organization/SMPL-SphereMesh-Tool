@@ -34,6 +34,8 @@ class ManagedSphere:
         # (24,) joint weights for LBS posing, derived from the SMPL skin weights at runtime and
         # never saved. None until derived; all zeros means "derived, stays rigid".
         self.lbs_joint_weights = None
+        # True while lbs_joint_weights were typed in the InfoPanel: no derivation replaces them.
+        self.lbs_joint_weights_manual = False
         self.rest_radius = None
         self.nearest_vertex_index = None
         self.locked = False
@@ -162,10 +164,28 @@ class ManagedSphere:
         return self.lbs_weight
 
     def set_lbs_joint_weights(self, joint_weights):
-        """Store the (24,) LBS joint weights, or None to have them derived again."""
+        """Store the (24,) derived LBS joint weights, or None to have them derived again.
+
+        Does nothing while the sphere has hand-set weights, so every path that re-derives
+        (a beta change, a rebinding, a posed edit) leaves them alone;
+        set_manual_lbs_joint_weights(None) gives the sphere back to derivation.
+        """
+        if self.lbs_joint_weights_manual:
+            return
         self.lbs_joint_weights = (
             np.array(joint_weights, dtype=np.float64) if joint_weights is not None else None
         )
+
+    def set_manual_lbs_joint_weights(self, joint_weights):
+        """Store (24,) LBS joint weights typed by the user, or None to have them derived again."""
+        self.lbs_joint_weights_manual = joint_weights is not None
+        self.lbs_joint_weights = (
+            np.array(joint_weights, dtype=np.float64) if joint_weights is not None else None
+        )
+
+    def has_manual_lbs_joint_weights(self) -> bool:
+        """True while the LBS joint weights are the user's, not derived from the skin."""
+        return self.lbs_joint_weights_manual
 
     def get_lbs_joint_weights(self):
         """The (24,) LBS joint weights, or None when they have not been derived yet."""

@@ -134,6 +134,9 @@ def main() -> int:
     print("\nSwitching on")
     viewports_before = viewports(window)
     camera_before = camera_state(window)
+    # Not what the split view sets (the startup defaults are), or the restore would go untested.
+    window.checkbox_show_spheremeshes.setChecked(False)
+    window.opacity_slider.setValue(50)
     controls_before = (window.checkbox_show_spheremeshes.isChecked(), window.opacity_slider.value(),
                        window.info_panel.isHidden())
     action.trigger()

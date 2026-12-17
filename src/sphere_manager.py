@@ -42,6 +42,8 @@ LBS_DISTANCE_SOFTEN = 0.1         # inverse-distance softening, as a fraction of
 LBS_MAX_JOINTS = 4                # joints kept per sphere, as SMPL keeps per vertex
 LBS_MIN_BLEND_DETERMINANT = 0.05  # |det of the blended rotation| floor; below it the sphere stays rigid
 LBS_INVERSE_ITERATIONS = 8        # posed-edit rounds of solve-rest-centre / re-derive-weights
+# Each SMPL joint's X-mirror image: left and right swap, the midline joints map to themselves.
+MIRRORED_SMPL_JOINT = (0, 2, 1, 3, 5, 4, 6, 8, 7, 9, 11, 10, 12, 14, 13, 15, 17, 16, 19, 18, 21, 20, 23, 22)
 # Joint positions (m) and rotation entries closer than this to the rest skeleton's count as
 # the rest pose, where binding keeps its original rest-frame code path.
 REST_POSE_TOLERANCE = 1e-9
@@ -280,7 +282,10 @@ class SphereManager:
         print(f"[lbs] sphere binding: {mode_description}")
 
     def invalidate_lbs_joint_weights(self) -> None:
-        """Drop every sphere's LBS joint weights so the next LBS pose derives them again."""
+        """Drop every sphere's derived LBS joint weights so the next LBS pose derives them again.
+
+        Hand-set weights stay (ManagedSphere.set_lbs_joint_weights ignores them).
+        """
         for sphere in self.spheres:
             sphere.set_lbs_joint_weights(None)
 
@@ -1725,14 +1730,27 @@ class SphereManager:
         rest centre is solved with exactly them, so posing again lands on posed_center; and
         because they match that rest centre, the next re-derivation (a beta tick, toggling)
         does not move the sphere. Keeping the old weights instead measured jumps of up to
-        19 mm on the next beta tick after a posed Fit. The rigid inverse is the expression the
-        editor always used.
+        19 mm on the next beta tick after a posed Fit. Hand-set weights (InfoPanel) are the
+        exception: the rest centre is solved with them alone and they are never re-derived.
+        The rigid inverse is the expression the editor always used.
         """
         sphere = self.spheres[sphere_index]
         parent = sphere.get_parent_joint()
         posed_center = np.asarray(posed_center, dtype=np.float64)
         skin_rotations, skin_translations = self._skinning_transforms()
-        if skin_rotations is not None:
+        if skin_rotations is not None and sphere.has_manual_lbs_joint_weights():
+            # Hand-set weights are never re-derived: solve the rest centre with them alone.
+            blend = self._blend_of_joint_weights(
+                self._lbs_joint_weights_for(sphere_index), skin_rotations, skin_translations
+            )
+            if blend is not None:
+                blend_rotation, blend_translation = blend
+                rest_center = np.linalg.solve(blend_rotation, posed_center - blend_translation)
+                return np.dot(
+                    self.rest_skeleton.get_joint_rotation(parent).T,
+                    rest_center - self.rest_skeleton.joints[parent],
+                )
+        elif skin_rotations is not None:
             joint_weights = self._lbs_joint_weights_for(sphere_index)
             # Every (weights, rest centre) pair solved together lands exactly on posed_center.
             # Keep the one whose re-derivation would move the sphere least: 0 at a fixed point,
@@ -1811,15 +1829,131 @@ class SphereManager:
             f"{singular_blend_count} singular under the current pose"
         )
 
-    def update_sphere_positions(self, redraw: bool = True):
+    def get_lbs_joint_weights_for_display(self, sphere_index: int) -> Optional[Tuple[np.ndarray, bool]]:
+        """(joint weights (24,), hand-set?) of a bound sphere, or None when there are none to show.
+
+        Weights not derived yet are derived for the answer but not stored, so showing them
+        changes nothing; it works with LBS binding off too, where FK ignores them.
+        """
+        if sphere_index < 0 or sphere_index >= len(self.spheres):
+            return None
+        sphere = self.spheres[sphere_index]
+        if sphere.get_parent_joint() is None or sphere.get_rest_offset() is None:
+            return None
+        joint_weights = sphere.get_lbs_joint_weights()
+        if joint_weights is None:
+            if (
+                self.skinning_weights is None
+                or self._dominant_joint_per_vertex is None
+                or self.rest_mesh_points is None
+                or self.rest_skeleton is None
+            ):
+                return None
+            joint_weights, _ = self._derive_lbs_joint_weights(sphere_index)
+        return joint_weights, sphere.has_manual_lbs_joint_weights()
+
+    def _rest_center(self, sphere_index: int) -> Optional[np.ndarray]:
+        """The sphere's bound centre at the rest pose, or None when it is not bound."""
+        sphere = self.spheres[sphere_index]
+        if self.rest_skeleton is None or sphere.get_parent_joint() is None or sphere.get_rest_offset() is None:
+            return None
+        return self.rest_skeleton.transform_point(sphere.get_rest_offset(), sphere.get_parent_joint())
+
+    def _mirror_twin_at_rest(self, sphere_index: int) -> Optional[int]:
+        """The X twin found by rest centres, so under any pose; None for a midline sphere.
+
+        Weights are edited while looking at a pose, and the shown centres of an asymmetric
+        pose (a walk) are not mirror images, so _find_mirror_sphere_index misses the twin
+        there. As in _mirror_twin_for_connection the sphere itself competes, so a midline
+        sphere is its own twin and never hands its weights to a midline neighbour.
+        """
+        own_rest_center = self._rest_center(sphere_index)
+        if own_rest_center is None:
+            return None
+        mirrored_rest_center = np.array([-own_rest_center[0], own_rest_center[1], own_rest_center[2]])
+        best_index, best_distance = None, MIRROR_TWIN_TOLERANCE
+        for other_index in range(len(self.spheres)):
+            other_rest_center = self._rest_center(other_index)
+            if other_rest_center is None:
+                continue
+            distance = float(np.linalg.norm(other_rest_center - mirrored_rest_center))
+            if distance <= best_distance:
+                best_index, best_distance = other_index, distance
+        return None if best_index == sphere_index else best_index
+
+    def lbs_weight_twin_index(self, sphere_index: int) -> Optional[int]:
+        """The sphere set_manual_lbs_joint_weights also writes to: the unlocked rest twin, with Mirror edits on."""
+        if not self._mirror_edits_enabled:
+            return None
+        twin_index = self._mirror_twin_at_rest(sphere_index)
+        if twin_index is None or self.spheres[twin_index].locked:
+            return None
+        return twin_index
+
+    def set_manual_lbs_joint_weights(self, sphere_index: int, weight_by_joint: Optional[Dict[int, float]]) -> None:
+        """Give a sphere hand-set LBS weights {joint: weight}, normalised to sum 1; None derives them again.
+
+        The rest centre stays: the weights change only how the sphere follows a pose, so at
+        the rest pose nothing moves. With Mirror edits on, the twin (lbs_weight_twin_index)
+        gets the same weights with left and right joints swapped. Only those spheres are
+        posed again, so a dragged sphere elsewhere stays where it was left. Raises ValueError
+        for a locked sphere, an unknown joint, a negative or non-finite weight, more than
+        LBS_MAX_JOINTS joints, or weights that add up to 0.
+        """
+        if sphere_index < 0 or sphere_index >= len(self.spheres):
+            return
+        if self.spheres[sphere_index].locked:
+            raise ValueError(f"sphere {sphere_index} is locked: unlock it to change its weights")
+        joint_weights = None
+        if weight_by_joint is not None:
+            joint_count = len(MIRRORED_SMPL_JOINT)
+            if self.skinning_weights is not None:
+                joint_count = self.skinning_weights.shape[1]
+            joint_weights = np.zeros(joint_count, dtype=np.float64)
+            for joint, weight in weight_by_joint.items():
+                if not 0 <= int(joint) < joint_count:
+                    raise ValueError(f"joint {joint} does not exist (0 to {joint_count - 1})")
+                if not np.isfinite(weight) or weight < 0:
+                    raise ValueError(f"weight {weight} of joint {joint} must be a number >= 0")
+                joint_weights[int(joint)] += float(weight)
+            if np.count_nonzero(joint_weights) > LBS_MAX_JOINTS:
+                raise ValueError(f"at most {LBS_MAX_JOINTS} joints per sphere, as the engine keeps")
+            weight_sum = float(joint_weights.sum())
+            if weight_sum <= 0.0:
+                raise ValueError("the weights add up to 0: give at least one joint a weight above 0")
+            joint_weights /= weight_sum
+
+        edited_sphere_indices = [sphere_index]
+        self.spheres[sphere_index].set_manual_lbs_joint_weights(joint_weights)
+        twin_index = self.lbs_weight_twin_index(sphere_index)
+        if twin_index is not None:
+            mirrored_weights = None if joint_weights is None else joint_weights[list(MIRRORED_SMPL_JOINT)]
+            self.spheres[twin_index].set_manual_lbs_joint_weights(mirrored_weights)
+            edited_sphere_indices.append(twin_index)
+
+        # Spheres without weights (Auto) derive them again here, at their unchanged rest centre.
+        self.update_sphere_positions(redraw=False, sphere_indices=edited_sphere_indices)
+        for connection in {
+            connection for edited_index in edited_sphere_indices
+            for connection in self._incident_connections(edited_index)
+        }:
+            connection.update_mesh()
+        self.update_sphere_information_callback()
+        self.mark_unsaved_changes()
+
+    def update_sphere_positions(self, redraw: bool = True, sphere_indices=None):
         """Pose every bound sphere: rigid on its parent joint, or LBS when lbs_binding_enabled.
 
         redraw=False moves the spheres only, for a state that another call will draw.
+        sphere_indices limits the posing to those spheres.
         """
         if self.skeleton is None or self.rest_skeleton is None:
             return
+        posed_sphere_indices = None if sphere_indices is None else set(sphere_indices)
         skin_rotations, skin_translations = self._skinning_transforms()
         for i, sp in enumerate(self.spheres):
+            if posed_sphere_indices is not None and i not in posed_sphere_indices:
+                continue
             parent = sp.get_parent_joint()
             rest_offset = sp.get_rest_offset()
             if parent is None or rest_offset is None:
@@ -2355,6 +2489,12 @@ class SphereManager:
                     "locked": bool(sp.locked),
                 }
             )
+            if sp.has_manual_lbs_joint_weights():
+                # Optional, hand-set spheres only; derived weights are re-derived on load.
+                manual_weights = sp.get_lbs_joint_weights()
+                spheres_out[-1]["lbs_joint_weights"] = {
+                    str(joint): float(manual_weights[joint]) for joint in np.flatnonzero(manual_weights)
+                }
         connections_out = [{"indices": list(c.sphere_indices)} for c in self.connections]
         payload = {
             "version": JSON_VERSION,
@@ -2448,6 +2588,12 @@ class SphereManager:
             sp.set_rest_radius(rr)
             sp.set_nearest_vertex_index(nvi)
             sp.set_locked(locked)
+            manual_weight_by_joint = entry.get("lbs_joint_weights")
+            if manual_weight_by_joint:
+                manual_weights = np.zeros(len(MIRRORED_SMPL_JOINT), dtype=np.float64)
+                for joint, weight in manual_weight_by_joint.items():
+                    manual_weights[int(joint)] = float(weight)
+                sp.set_manual_lbs_joint_weights(manual_weights / manual_weights.sum())
             sp.set_random_color(self._scheme_color_for_sphere())
             callback_ref["sphere"] = sp
             self.spheres.append(sp)

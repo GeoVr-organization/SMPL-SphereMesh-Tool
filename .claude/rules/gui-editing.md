@@ -50,8 +50,8 @@ Any code that adds, removes or changes spheres or connections must keep all of t
 1. Call `update_mesh()` on the incident connections (`_incident_connections(i)`).
 2. For per-sphere edits only (move, radius, lock), propagate to the X twin with
    `_apply_mirror_to_twin` or `_apply_lock_to_twin`. Divide is deliberately not mirrored.
-3. Call `update_sphere_information_callback()`. It refreshes the InfoPanel, the
-   "Selected → closest joint" button and the Divide button.
+3. Call `update_sphere_information_callback()`. It refreshes the InfoPanel and
+   a stale heatmap.
 4. Call `mark_unsaved_changes()`, but only for real edits. Pose, shape and preview updates
    don't count.
 5. In the `MainWindow` handler:

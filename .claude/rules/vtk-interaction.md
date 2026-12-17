@@ -119,8 +119,9 @@ These were verified against `.venv` sources and in-memory experiments. Re-verify
 - After handling a click, call `self.setFocus()` so Q/E keep working.
 
 ## Layout side effects
-- `_add_clip_planes_axis` and `_reset_clip_planes` call `adjustSize()`, which resizes the
-  main window. Tests must resize again before computing display positions.
+- Never call `adjustSize()` on `MainWindow`: it un-maximizes the window and shrinks it
+  (measured: 1920 x 1009 to 644 x 451). The overlay panels resize themselves;
+  `_fit_clip_planes_panel` does it for the clip planes.
 - Actors created after clip planes were enabled are not clipped until
   `_apply_clip_planes_to_all_actors()` runs.
 
@@ -139,7 +140,5 @@ Traps when driving clicks:
 - **Reset the camera first.** Call `plotter.reset_camera(...)` before injecting clicks. With
   the default clipping range (0.01–1000) one enabled sphere widget claims every press, even
   on empty pixels.
-- **Recompute display positions after showing clip planes.** The clip-plane panel changes
-  the plotter's size, so earlier positions go stale.
 - **New X clip planes clip.** They start a quarter of the scene span in from each side,
   about x = ±0.46 with the body loaded, so spheres outside that are clipped away.

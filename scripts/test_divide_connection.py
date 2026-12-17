@@ -122,7 +122,6 @@ def divide_and_check(window, connection, label: str, random_generator) -> int:
     expected_base_radius = float(np.mean([manager._base_radius(i) for i in endpoint_indices]))
 
     check(manager.select_connection(connection), f"{label}: selectable")
-    check(window.divide_connection_button.isEnabled(), f"{label}: Divide enabled while selected")
     window.divide_connection_clicked()
 
     new_index = sphere_count_before
@@ -141,7 +140,6 @@ def divide_and_check(window, connection, label: str, random_generator) -> int:
         manager.get_selected_sphere_index() == new_index and manager.get_selected_connection() is None,
         f"{label}: new sphere selected, no connection selected",
     )
-    check(not window.divide_connection_button.isEnabled(), f"{label}: Divide disabled afterwards")
 
     tuples_after = connection_tuples(manager)
     new_tuples = [t for t in tuples_after if new_index in t]
@@ -315,7 +313,6 @@ def main() -> int:
     sphere_count = manager.get_sphere_count()
     window.divide_connection_clicked()
     check(manager.get_sphere_count() == sphere_count, "Divide without a selection does nothing")
-    check(not window.divide_connection_button.isEnabled(), "Divide disabled without a selection")
 
     print("\nCone whose endpoints share a joint")
     endpoint_offsets = [manager.spheres[i].get_rest_offset() for i in shared_joint_cone]
@@ -469,7 +466,6 @@ def main() -> int:
         picking_path = Path(picking_directory) / "picking.json"
         picking_path.write_text(json.dumps(picking_topology_payload()))
         manager.load_from_json(str(picking_path))
-    window.resize(1400, 900)  # the clip-plane panel calls adjustSize()
     app.processEvents()
     window.plotter.view_xy()
     window.plotter.reset_camera(bounds=(-0.8, 0.8, -0.45, 0.8, -0.3, 0.3))
@@ -483,7 +479,6 @@ def main() -> int:
     click(window, app, display_position(window, [-0.40, 0.0, 0.0]))
     check(manager.get_selected_connection() is clear_cone, "click on a cone selects it")
     check(manager.get_selected_sphere_index() is None, "selecting a cone deselects the sphere")
-    check(window.divide_connection_button.isEnabled(), "Divide enabled")
     connector_color = clear_cone._connector_actor.GetProperty().GetColor()
     check(np.allclose(connector_color, (0.0, 1.0, 1.0)), "selected connector turns cyan", str(connector_color))
     check(info_panel.spheremesh_id_label.text() == "Cone (0, 1)", "InfoPanel names the cone",
@@ -547,8 +542,6 @@ def main() -> int:
     renderers_before = [s.widget.GetCurrentRenderer() for s in manager.spheres]
     click(window, app, buried_midpoint, shift_key=True)
     check(manager.get_selected_connection() is buried_cone, "Shift+click reaches the buried cone")
-    window.move_selected_to_closest_joint_clicked()
-    check(manager.get_selected_connection() is buried_cone, "'Selected -> closest joint' ignores a cone")
     check(
         [s.widget.GetCurrentRenderer() for s in manager.spheres] == renderers_before,
         "sphere widgets restored after Shift+click",
@@ -557,7 +550,6 @@ def main() -> int:
     click(window, app, display_position(window, [0.0, -0.40, 0.0]))
     check(manager.get_selected_connection() is None, "click on empty space clears the connection")
     check(info_panel.spheremesh_id_label.text() == "Spheremesh: None", "InfoPanel reset")
-    check(not window.divide_connection_button.isEnabled(), "Divide disabled again")
 
     click(window, app, display_position(window, [-0.40, 0.0, 0.0]))
     window.divide_connection_clicked()

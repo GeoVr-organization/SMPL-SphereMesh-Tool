@@ -3,7 +3,7 @@ export_beta_objs.py
 -------------------
 Write the star-pose body of one SMPL gender at beta N = +1 (every other beta 0) as an .obj for
 each N in 0..9, plus the base body, keeping only the vertices of a reference .obj. This is what
-the GUI's "Export OBJ" button gives after setting one beta to +1, without opening the GUI.
+the GUI's File > Export > Export OBJ gives after setting one beta to +1, without opening the GUI.
 
 The reference .obj (for example SMFitting/examples/SMPL_female.obj, already without hands and
 feet) is matched to the SMPL vertices by position at beta 0, so the output has its vertices in
